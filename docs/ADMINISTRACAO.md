@@ -142,7 +142,8 @@ até o fim do período. Vencida corta todos os recursos do plano pago, exceto se
 
 | Coleção | Papel |
 | --- | --- |
-| `tb_socialAccounts` | contas Instagram/Facebook conectadas; token `accessTokenEnc`/`refreshTokenEnc` criptografado em AES-256-GCM, `healthStatus` (`connected`, `needs_reconnect`, `error`), `lastWebhookAt` |
+| `tb_socialAccounts` | contas Instagram/Facebook conectadas (via OAuth ou conexão manual); token `accessTokenEnc`/`refreshTokenEnc` criptografado em AES-256-GCM, `healthStatus` (`connected`, `needs_reconnect`, `error`), `lastWebhookAt`; `metadata.instagramBusinessId`/`pageId`/`source: 'oauth'` |
+| `tb_oauthSessions` | sessão temporária do OAuth da Meta (uso único, TTL `META_OAUTH_SESSION_TTL_MS` via índice em `expiresAt`): `userId`, `provider: 'meta'`, `candidates[]` com tokens **criptografados** (`accessTokenEnc`), `expiresAt`. Nunca devolve tokens; detalhes em `META_OAUTH.md` |
 | `tb_automationRules` | regras por conta social: `triggerType` (`COMMENT_ANY`, `COMMENT_KEYWORD`), `keywords[]`, `actionChannel` (`PUBLIC_REPLY`, `DIRECT_MESSAGE`, `BOTH`), `publicTemplates[]`, `dmTemplates[]` (spintax), `shortLinkId`, `cooldownMinutes`, `postExternalId`, `isActive` |
 | `tb_shortLinks` | links rastreáveis por usuário (`slug`, `targetUrl`, `title`, `totalClicks`, `lastClickAt`) |
 | `tb_linkClicks` | cliques com `ipHash` (nunca IP puro), `userAgent`, `referer` |
@@ -176,7 +177,7 @@ até o fim do período. Vencida corta todos os recursos do plano pago, exceto se
    | Rota | Recurso |
    | --- | --- |
    | `/automations*` | `automations` |
-   | `/social-accounts*` | `socialAccounts` |
+   | `/social-accounts*` (exceto `GET /social-accounts/oauth/callback`, público por causa do redirect da Meta) | `socialAccounts` |
    | `/links*` | `shortLinks` |
    | `/dashboard/analytics` | `analytics` |
    | `/catalog/products*` | `store` |

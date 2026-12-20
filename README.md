@@ -45,7 +45,8 @@ simulados e toda a fila pode ser testada localmente.
 - `/users` — perfil, preferências, privacidade, LGPD e administração de usuários (senha manual
   ou gerada aleatoriamente com envio de credenciais por e-mail; recuperação de senha por token
   de uso único apagado ao trocar a senha)
-- `/social-accounts` — contas Instagram/Facebook conectadas
+- `/social-accounts` — contas Instagram/Facebook conectadas (OAuth oficial da Meta em
+  `/social-accounts/oauth/*` + conexão manual com token)
 - `/automations` — regras de comentário → resposta/DM (spintax, cooldown, link)
 - `/links` e `/r/:slug` — links curtos e rastreamento de cliques
 - `/activity` — histórico de interações
@@ -70,6 +71,7 @@ Detalhes em [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md).
 | [`docs/PLANOS_E_COTAS.md`](docs/PLANOS_E_COTAS.md) | matriz v5, `PlanAccess`, cota mensal atômica, expiração |
 | [`docs/WEBHOOKS_E_FILA_FIFO.md`](docs/WEBHOOKS_E_FILA_FIFO.md) | webhook da Meta, fila FIFO (lotes de 100, `claimToken`), webhook de pagamento |
 | [`docs/META_GRAPH.md`](docs/META_GRAPH.md) | Graph API oficial, criptografia de tokens, modo simulado |
+| [`docs/META_OAUTH.md`](docs/META_OAUTH.md) | OAuth oficial multi-usuário da Meta: app no Meta for Developers, `config_id`, callback, sessão temporária, rotas e segurança |
 | [`docs/AMBIENTE_E_CONFIGURACAO.md`](docs/AMBIENTE_E_CONFIGURACAO.md) | todas as variáveis de ambiente e checklist de produção |
 | [`docs/SEGURANCA_E_PRIVACIDADE.md`](docs/SEGURANCA_E_PRIVACIDADE.md) | auth, criptografia, LGPD, validação |
 
@@ -107,5 +109,17 @@ npm run build
 ```
 
 Cobertura atual: helpers de plano (normalização de legado `plus`/`basic` → `criador`), spintax e
-utilitários cobertos em `tests/helpers.test.ts`. O fluxo de revisão está em
-`../docs/REVISAO_CODIGO.md`.
+utilitários em `tests/helpers.test.ts`; OAuth da Meta (state HMAC, URL do diálogo, normalização
+de Páginas/Instagram, troca de tokens e fallback com `fetch` fake) em `tests/oauth.test.ts`.
+O fluxo de revisão está em `../docs/REVISAO_CODIGO.md`.
+
+## OAuth da Meta (resumo)
+
+- Sem `META_APP_ID` + `META_APP_SECRET` (+ redirect URI), a conexão automática fica
+  indisponível (`503 META_OAUTH_NOT_CONFIGURED`; o front desabilita o botão) e o modo manual
+  “Conexão manual (avançado)” continua funcionando.
+- Com `META_LOGIN_CONFIG_ID` (Login for Business) o diálogo usa `config_id`; sem ele, usa
+  `META_OAUTH_SCOPES` (fallback documentado em `.env.example`).
+- `META_REDIRECT_URI` precisa ser idêntico ao cadastrado no app da Meta (padrão em dev:
+  `http://localhost:2222/api/v1/social-accounts/oauth/callback`).
+- Passo a passo completo em [`docs/META_OAUTH.md`](docs/META_OAUTH.md).

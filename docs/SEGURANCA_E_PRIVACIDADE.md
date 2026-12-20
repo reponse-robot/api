@@ -65,6 +65,14 @@
 - Nunca retornados por listagem, exportação (`buildUserDataBundle` remove `accessTokenEnc` e
   `refreshTokenEnc`) ou logs.
 - Erros de token da Meta (190/102) marcam a conta como `needs_reconnect`, sem expor o token.
+- **OAuth da Meta**: `state` assinado com HMAC-SHA256 (`{ userId, nonce, exp }`, comparação em
+  tempo constante e TTL `META_OAUTH_STATE_TTL_MS`) impede CSRF; o callback público só lê
+  `code`/`state`/`error` e redireciona com motivo amigável. Tokens OAuth são trocados no
+  servidor, nunca trafegam pelo navegador nem são logados; a sessão temporária
+  `tb_oauthSessions` guarda tokens criptografados (AES-256-GCM), tem TTL curto com índice TTL e
+  é de uso único (claim atômico no `complete`), restrita ao dono. Limite de contas, conflito
+  entre usuários e duplicidade são revalidados no servidor. Detalhes em
+  [`META_OAUTH.md`](META_OAUTH.md).
 
 ## 5. Privacidade e LGPD
 

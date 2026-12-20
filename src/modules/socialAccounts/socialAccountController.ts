@@ -1,6 +1,5 @@
 import type { Request, Response } from 'express'
 import tb_socialAccounts, {
-  type AccountHealthStatus as IAccountHealthStatus,
   type ISocialAccount,
   type SocialPlatform,
 } from '../../domains/schemas/tb_socialAccounts.ts'
@@ -9,6 +8,7 @@ import { authUserId, optStr, sendData, sendError, str } from '../../helpers/http
 import { encryptToken } from '../../helpers/crypto.ts'
 import { getPlanAccess } from '../plans/planAccessService.ts'
 import { checkAccountHealth, type MetaAccountToken } from '../../providers/metaGraph.ts'
+import { checkAccountQuota, toPublicAccount } from './socialAccountService.ts'
 
 const PLATFORMS: SocialPlatform[] = ['INSTAGRAM', 'FACEBOOK', 'TIKTOK']
 
@@ -27,42 +27,6 @@ function parseDate(value: unknown): Date | null | undefined {
 function parseMetadata(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   return { ...(value as Record<string, unknown>) }
-}
-
-export interface PublicSocialAccount {
-  id: string
-  platform: SocialPlatform
-  externalId: string
-  username: string
-  isActive: boolean
-  healthStatus: IAccountHealthStatus
-  lastCheckedAt: Date | null
-  lastError: string | null
-  lastWebhookAt: Date | null
-  tokenExpiresAt: Date | null
-  hasRefreshToken: boolean
-  metadata: Record<string, unknown>
-  createdAt: Date
-  updatedAt: Date
-}
-
-export function toPublicAccount(account: ISocialAccount): PublicSocialAccount {
-  return {
-    id: account.id,
-    platform: account.platform,
-    externalId: account.externalId,
-    username: account.username,
-    isActive: account.isActive,
-    healthStatus: account.healthStatus,
-    lastCheckedAt: account.lastCheckedAt,
-    lastError: account.lastError,
-    lastWebhookAt: account.lastWebhookAt,
-    tokenExpiresAt: account.tokenExpiresAt,
-    hasRefreshToken: Boolean(account.refreshTokenEnc),
-    metadata: account.metadata ?? {},
-    createdAt: account.createdAt,
-    updatedAt: account.updatedAt,
-  }
 }
 
 export default class SocialAccountController {
@@ -101,13 +65,18 @@ export default class SocialAccountController {
       )
     }
 
-    const existingCount = await tb_socialAccounts.countDocuments({ userId })
-    if (req.auth?.type !== 'admin' && existingCount >= access.maxSocialAccounts) {
+    const quota = await checkAccountQuota({
+      userId,
+      isAdmin: req.auth?.type === 'admin',
+      maxAccounts: access.maxSocialAccounts,
+      adding: 1,
+    })
+    if (!quota.ok) {
       return sendError(
         res,
         403,
-        `Seu plano permite ${access.maxSocialAccounts} conta(s) social(is). Faça upgrade para conectar mais.`,
-        { code: 'ACCOUNT_LIMIT_REACHED', limit: access.maxSocialAccounts },
+        `Seu plano permite ${quota.limit} conta(s) social(is). Faça upgrade para conectar mais.`,
+        { code: 'ACCOUNT_LIMIT_REACHED', limit: quota.limit },
       )
     }
 

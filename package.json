@@ -10,7 +10,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test tests/helpers.test.ts"
+    "test": "node --import tsx --test tests/helpers.test.ts tests/oauth.test.ts"
   },
   "license": "ISC",
   "dependencies": {

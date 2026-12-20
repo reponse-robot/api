@@ -13,6 +13,21 @@ function int(value: string | undefined, fallback: number): number {
 }
 
 const SMTP_PORT = int(process.env['SMTP_PORT'], 587)
+const PORT = int(process.env['PORT'], 2222)
+const API_PUBLIC_URL = (process.env['API_PUBLIC_URL'] || '').replace(/\/+$/, '')
+
+// Escopos padrão do OAuth da Meta quando não há `META_LOGIN_CONFIG_ID`
+// (Login for Business / Unified Login com config_id tem prioridade).
+const META_OAUTH_SCOPES_DEFAULT =
+  'pages_show_list,pages_read_engagement,pages_manage_engagement,pages_messaging,instagram_basic,instagram_manage_comments,instagram_manage_messages,business_management'
+
+// Redirect URI do OAuth: prefira definir META_REDIRECT_URI explicitamente (o
+// valor precisa ser idêntico ao cadastrado no app da Meta). Sem ela, deriva de
+// API_PUBLIC_URL ou aponta para a API local em desenvolvimento.
+function defaultMetaRedirectUri(): string {
+  if (API_PUBLIC_URL) return `${API_PUBLIC_URL}/api/v1/social-accounts/oauth/callback`
+  return `http://localhost:${PORT}/api/v1/social-accounts/oauth/callback`
+}
 
 // Saltos de proxy confiados pelo Express (`trust proxy`). Em Vercel/atrás de um
 // proxy reverso, 1 salto; use 0 para desligar, ou N para N proxies.
@@ -23,7 +38,7 @@ function trustProxySetting(raw: string | undefined): number | boolean {
 }
 
 export const env = {
-  PORT: int(process.env['PORT'], 2222),
+  PORT,
   ENVIRONMENT: process.env['ENVIRONMENT'] || 'DEVELOP',
   TRUST_PROXY: trustProxySetting(process.env['TRUST_PROXY']),
   JWT_KEY: process.env['JWT_KEY'] || '',
@@ -52,11 +67,22 @@ export const env = {
   TOKEN_ENCRYPTION_KEY: process.env['TOKEN_ENCRYPTION_KEY'] || '',
 
   // Meta (Instagram/Facebook) — webhook oficial e Graph API.
+  META_APP_ID: process.env['META_APP_ID'] || '',
   META_APP_SECRET: process.env['META_APP_SECRET'] || '',
   META_VERIFY_TOKEN: process.env['META_VERIFY_TOKEN'] || '',
   META_GRAPH_VERSION: process.env['META_GRAPH_VERSION'] || 'v21.0',
   META_GRAPH_BASE_URL: (process.env['META_GRAPH_BASE_URL'] || 'https://graph.facebook.com').replace(/\/$/, ''),
   META_GRAPH_ENABLED: bool(process.env['META_GRAPH_ENABLED'], true),
+
+  // OAuth oficial da Meta (Facebook Login for Business / Unified Login).
+  // `META_LOGIN_CONFIG_ID` é o config_id do Login for Business; sem ele, o
+  // diálogo usa `META_OAUTH_SCOPES` como fallback.
+  META_LOGIN_CONFIG_ID: process.env['META_LOGIN_CONFIG_ID'] || '',
+  META_REDIRECT_URI: (process.env['META_REDIRECT_URI'] || defaultMetaRedirectUri()).trim(),
+  META_OAUTH_SCOPES: (process.env['META_OAUTH_SCOPES'] || META_OAUTH_SCOPES_DEFAULT).trim(),
+  META_OAUTH_STATE_TTL_MS: int(process.env['META_OAUTH_STATE_TTL_MS'], 10 * 60 * 1000),
+  // TTL da sessão temporária de seleção de contas (tokens criptografados).
+  META_OAUTH_SESSION_TTL_MS: int(process.env['META_OAUTH_SESSION_TTL_MS'], 15 * 60 * 1000),
 
   // Fila FIFO (MongoDB) em lotes de 100.
   QUEUE_BATCH_SIZE: int(process.env['QUEUE_BATCH_SIZE'], 100),

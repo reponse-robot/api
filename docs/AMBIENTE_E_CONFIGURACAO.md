@@ -37,12 +37,25 @@ das rotas.
 
 | Variável | Padrão | Descrição |
 | --- | --- | --- |
-| `META_APP_SECRET` | — | App Secret para validar `x-hub-signature-256`; **obrigatório em produção** (sem ele o webhook responde 503) |
+| `META_APP_ID` | — | App ID do app da Meta; **obrigatório para habilitar o OAuth** (sem ele o botão automático fica indisponível e só a conexão manual funciona) |
+| `META_APP_SECRET` | — | App Secret para validar `x-hub-signature-256` e trocar o `code` OAuth no servidor; **obrigatório em produção** (sem ele o webhook responde 503) e para o OAuth |
+| `META_LOGIN_CONFIG_ID` | — | Configuration ID do Facebook Login for Business / Unified Login. Quando definido, o diálogo usa `config_id` e ignora `META_OAUTH_SCOPES`. Sem ele, o OAuth usa os escopos de fallback |
+| `META_REDIRECT_URI` | `API_PUBLIC_URL` + `/api/v1/social-accounts/oauth/callback`, ou `http://localhost:<PORT>/api/v1/social-accounts/oauth/callback` | URL de callback do OAuth; precisa ser **idêntica** à cadastrada no app da Meta. Em produção defina explicitamente (ex.: `https://api.comentou.app.br/api/v1/social-accounts/oauth/callback`) |
+| `META_OAUTH_SCOPES` | `pages_show_list,pages_read_engagement,pages_manage_engagement,pages_messaging,instagram_basic,instagram_manage_comments,instagram_manage_messages,business_management` | escopos usados quando não há `META_LOGIN_CONFIG_ID` |
+| `META_OAUTH_STATE_TTL_MS` | `600000` (10 min) | validade do `state` assinado do OAuth (HMAC-SHA256) |
+| `META_OAUTH_SESSION_TTL_MS` | `900000` (15 min) | validade da sessão temporária de seleção de contas (`tb_oauthSessions`, índice TTL) |
 | `META_VERIFY_TOKEN` | — | token de verificação do webhook (`hub.verify_token`) |
-| `META_GRAPH_VERSION` | `v21.0` | versão da Graph API |
+| `META_GRAPH_VERSION` | `v21.0` | versão da Graph API e do diálogo OAuth |
 | `META_GRAPH_BASE_URL` | `https://graph.facebook.com` | base da Graph API |
 | `META_GRAPH_ENABLED` | `true` | `false` força envios simulados apenas em desenvolvimento; em produção é erro explícito |
-| `TOKEN_ENCRYPTION_KEY` | derivada em dev | 64 hex ou base64 de 32 bytes para AES-256-GCM; **obrigatória em produção** no primeiro uso |
+| `TOKEN_ENCRYPTION_KEY` | derivada em dev | 64 hex ou base64 de 32 bytes para AES-256-GCM (tokens das contas e das sessões OAuth); **obrigatória em produção** no primeiro uso |
+
+OAuth oficial da Meta: passo a passo do app (casos de uso, `config_id`, redirect URI, webhook,
+App Review) em [`META_OAUTH.md`](META_OAUTH.md). `GET /api/v1/social-accounts/oauth/status`
+informa `{ enabled, hasConfigId, missing }` sem expor segredos — o OAuth só fica habilitado com
+`META_APP_ID`, `META_APP_SECRET` e `META_REDIRECT_URI` (e `META_LOGIN_CONFIG_ID` ou
+`META_OAUTH_SCOPES`). Sem isso, o front desabilita “Conectar com Instagram/Facebook” e a
+“Conexão manual (avançado)” continua funcionando.
 
 Gerar chave: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
 
@@ -115,9 +128,11 @@ QUEUE_WORKER_ENABLED=true
 
 ## 9. Produção — checklist
 
-- [ ] `JWT_KEY` forte e exclusivo
+- [ ] `JWT_KEY` forte e exclusivo (também assina o `state` do OAuth)
 - [ ] `TOKEN_ENCRYPTION_KEY` de 32 bytes
-- [ ] `META_APP_SECRET` e `META_VERIFY_TOKEN`
+- [ ] `META_APP_ID`, `META_APP_SECRET` e `META_VERIFY_TOKEN`
+- [ ] `META_REDIRECT_URI` explícito (`https://<API>/api/v1/social-accounts/oauth/callback`), idêntico ao app da Meta
+- [ ] `META_LOGIN_CONFIG_ID` do Login for Business (ou `META_OAUTH_SCOPES` revisados)
 - [ ] `PAYMENT_WEBHOOK_SECRET` e `CRON_SECRET`
 - [ ] `FRONT_URL=https://comentou.app.br` (nunca localhost)
 - [ ] `SHORT_DOMAIN` público apontando para a API/domínio curto

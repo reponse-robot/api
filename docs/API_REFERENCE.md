@@ -77,6 +77,46 @@ Regras: admin não remove o próprio tipo admin nem bloqueia a si mesmo; e-mail 
 - `metadata.instagramBusinessId` é usado no loop guard; `metadata.mock=true` simula envios.
 - Tokens são criptografados com AES-256-GCM e nunca retornados.
 
+### OAuth oficial da Meta (`/social-accounts/oauth`) — recurso `socialAccounts`
+
+Fluxo multi-usuário com Facebook Login for Business (`config_id` ou escopos) para conectar
+Páginas do Facebook e contas Instagram Professional. Passo a passo do app Meta, modelo
+`tb_oauthSessions` e segurança em [`META_OAUTH.md`](META_OAUTH.md).
+
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| GET | `/social-accounts/oauth/status` | autenticado | `{ enabled, hasConfigId, missing }` — informa se o OAuth está configurado, sem segredos. O front desabilita o botão principal quando `enabled=false` |
+| POST | `/social-accounts/oauth/start` | autenticado (rate limit 20/min por IP) | gera `state` assinado (HMAC + expiração) e retorna `{ url }` do diálogo `https://www.facebook.com/<versão>/dialog/oauth` (`config_id` se `META_LOGIN_CONFIG_ID` existir; senão `scope`). Sem configuração → `503 META_OAUTH_NOT_CONFIGURED` |
+| GET | `/social-accounts/oauth/callback?code&state&error` | **público** | a Meta redireciona o navegador para cá. Valida `state` (CSRF/expiração), troca `code` por token curto → token de longa duração (~60 dias) no servidor, descobre Páginas (`/me/accounts`) e IG (`/me/accounts` + fallback `/me/instagram_accounts`), grava sessão temporária com tokens criptografados e responde `302` para `${APP_URL}/contas?oauth=<sessionId>` |
+| GET | `/social-accounts/oauth/session/:sessionId` | autenticado (dono) | `{ id, provider, expiresAt, candidates, limit, currentCount, availableSlots }`; cada candidato: `{ id (chave PLATFORM:externalId), platform, externalId, username, name, pageId, metadata, alreadyConnected, existingAccountId, available }` — **sem tokens**. `404 OAUTH_SESSION_NOT_FOUND`; expirada → `410 OAUTH_SESSION_EXPIRED` |
+| POST | `/social-accounts/oauth/session/:sessionId/complete` | autenticado (dono) | body `{ keys: string[] }` (chaves `candidate.id`). Reconecta conta do próprio usuário (atualiza token/username/`healthStatus=connected`/`lastError=null`) ou cria nova; valida limite e conflito antes de gravar; consome a sessão (uso único) e retorna `{ connected: [...], updated: [...], skipped: [{ key, reason }] }` (contas públicas sem tokens) |
+| DELETE | `/social-accounts/oauth/session/:sessionId` | autenticado (dono) | cancela a sessão temporária (`{ id, canceled: true }`) |
+
+Retornos do callback (sempre `302` para `${APP_URL}/contas`, sem detalhes técnicos):
+
+- `?oauth=<sessionId>` — sucesso, há contas para selecionar;
+- `?oauth=empty` — nenhuma Página/IG utilizável na autorização;
+- `?oauth=error&reason=<motivo>` — `access_denied`, `invalid_state`, `missing_code`, `config`,
+  `meta_error` ou `server_error`.
+
+Erros do `complete`:
+
+- `400 OAUTH_NO_SELECTION` / `OAUTH_INVALID_SELECTION` — seleção vazia ou chave desconhecida
+  (a sessão é restaurada para o usuário ajustar);
+- `403 ACCOUNT_LIMIT_REACHED` — seleção ultrapassa `access.maxSocialAccounts` (admin sem
+  limite). Extras: `{ limit, current, available }`; mensagem indica quantas ainda pode conectar.
+  Nada é criado e a sessão é restaurada;
+- `409 ACCOUNT_ALREADY_CONNECTED` — alguma conta selecionada já pertence a outro usuário; nada é
+  criado e a sessão é restaurada;
+- `404 OAUTH_SESSION_NOT_FOUND` / `410 OAUTH_SESSION_EXPIRED` — sessão inexistente, de outro
+  usuário, já utilizada ou expirada.
+
+Notas: o callback é a única rota pública de `/social-accounts` (a segurança vem do `state`
+assinado e da troca do `code` no servidor); `GET /oauth/session`, `complete` e `cancel` exigem
+que a sessão pertença ao usuário autenticado; tokens OAuth nunca são retornados em nenhuma
+resposta e ficam criptografados (AES-256-GCM) em `tb_oauthSessions` e `tb_socialAccounts`. As
+contas criadas são compatíveis com health-check, webhook e worker.
+
 ## 5. Automações (`/automations`) — recurso `automations`
 
 | Método | Rota | Descrição |
@@ -208,6 +248,7 @@ Detalhes em `WEBHOOKS_E_FILA_FIFO.md`.
 | 401 | sem token, token inválido/expirado, segredo de webhook/cron inválido |
 | 403 | recurso não liberado no plano, conta bloqueada/inativa/não verificada, admin tentando se autobloquear, limite de contas, TikTok beta |
 | 404 | recurso não encontrado ou de outro usuário |
-| 409 | duplicidade (e-mail, conta social, slug, evento) ou webhook de pagamento em processamento |
-| 429 | rate limit de autenticação (`RATE_LIMITED`, header `Retry-After`) |
-| 503 | webhook/cron sem segredo configurado em produção |
+| 409 | duplicidade (e-mail, conta social, slug, evento), conta OAuth já conectada em outro usuário (`ACCOUNT_ALREADY_CONNECTED`) ou webhook de pagamento em processamento |
+| 410 | sessão temporária de OAuth expirada (`OAUTH_SESSION_EXPIRED`) |
+| 429 | rate limit de autenticação e de `POST /social-accounts/oauth/start` (`RATE_LIMITED`, header `Retry-After`) |
+| 503 | webhook/cron sem segredo configurado em produção; OAuth da Meta sem `META_APP_ID`/`META_APP_SECRET`/redirect (`META_OAUTH_NOT_CONFIGURED`) |

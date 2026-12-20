@@ -85,17 +85,44 @@ Durante o processamento da fila, erros de token (códigos 190/102) também marca
 
 ## 6. Permissões e configuração no app da Meta (produção)
 
-1. Criar um app em developers.facebook.com com os produtos Instagram Graph API e Webhooks.
-2. Configurar o webhook `https://<API>/api/v1/webhooks/meta` com o mesmo `META_VERIFY_TOKEN`.
-3. Assinar os campos `comments`, `feed` e `mentions`.
-4. Copiar o App Secret para `META_APP_SECRET` (validação `x-hub-signature-256`).
-5. Gerar tokens de longa duração para as contas e cadastrá-los no Comentou (Configurações →
-   Contas conectadas). Tokens são armazenados criptografados.
+O passo a passo completo (casos de uso “Gerenciar mensagens e conteúdo no Instagram” e
+“Gerenciar tudo na sua Página”, Login for Business `config_id`, redirect URI, webhook, App
+Review e variáveis) está em [`META_OAUTH.md`](META_OAUTH.md). Resumo:
 
-## 7. Limitações conhecidas
+1. Criar um app Business em developers.facebook.com com os casos de uso de Instagram
+   Professional e Páginas do Facebook (+ Messenger opcional) e o produto Facebook Login for
+   Business.
+2. Configurar a URL de callback `https://<API>/api/v1/social-accounts/oauth/callback`
+   (`META_REDIRECT_URI`) e o Configuration ID (`META_LOGIN_CONFIG_ID`) ou os escopos de fallback
+   (`META_OAUTH_SCOPES`).
+3. Copiar App ID e App Secret para `META_APP_ID` e `META_APP_SECRET` (`META_APP_SECRET` também
+   valida `x-hub-signature-256`).
+4. Configurar o webhook `https://<API>/api/v1/webhooks/meta` com o mesmo `META_VERIFY_TOKEN` e
+   assinar os campos `comments`, `feed` e `mentions`.
+5. O usuário conecta as contas pelo botão **“Conectar com Instagram/Facebook”** em `/contas`
+   (OAuth oficial — ver [`META_OAUTH.md`](META_OAUTH.md)); o modo **“Conexão manual
+   (avançado)”** continua disponível para colar um token de longa duração manualmente.
 
-- A API não faz o fluxo OAuth completo dentro do Comentou: o token é colado/importado pelo
-  usuário no formulário de conta (com aviso de criptografia). Um fluxo OAuth guiado pode ser
-  adicionado sem mudar o contrato de armazenamento (`accessTokenEnc`).
-- Envios reais dependem das permissões e da revisão do app na Meta.
+## 7. Conexão das contas: OAuth oficial e modo manual
+
+- **OAuth oficial (recomendado)**: `POST /social-accounts/oauth/start` → diálogo da Meta →
+  callback público → sessão temporária `tb_oauthSessions` (tokens criptografados, TTL 15 min) →
+  seleção no front → `POST .../oauth/session/:id/complete` cria/reconecta as contas em
+  `tb_socialAccounts` no mesmo formato do modo manual. Detalhes, rotas e segurança em
+  [`META_OAUTH.md`](META_OAUTH.md).
+- **Conexão manual (avançado)**: `POST /social-accounts` com `accessToken` colado pelo usuário
+  (criptografado com AES-256-GCM). Continua funcionando mesmo sem `META_APP_ID`/
+  `META_LOGIN_CONFIG_ID` configurados.
+- Sem `META_APP_ID` + `META_APP_SECRET`, o botão de OAuth fica indisponível
+  (`GET /oauth/status` → `enabled: false`, `POST /oauth/start` → `503`) e o aviso na página
+  orienta usar a conexão manual. Sem `META_LOGIN_CONFIG_ID`, o diálogo usa `META_OAUTH_SCOPES`
+  como fallback.
+
+## 8. Limitações conhecidas
+
+- O fluxo OAuth cobre Facebook Login for Business (Páginas + Instagram Professional vinculado e
+  fallback tolerante `/me/instagram_accounts`); Instagram Basic Display não é usado (não permite
+  comentários/DMs). O fallback de IG sem Página depende do endpoint existir para o tipo de app.
+- Envios reais e autorização de usuários externos dependem das permissões e da revisão do app
+  na Meta (App Review / modo Live); em modo Development só contas com papel no app autorizam.
 - TikTok permanece apenas como marcador de plano (`tiktokBeta`) até a integração oficial.
