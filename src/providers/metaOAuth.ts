@@ -48,7 +48,7 @@ export function getMetaOAuthConfig(): MetaOAuthConfig {
   return {
     appId: env.META_APP_ID,
     appSecret: env.META_APP_SECRET,
-    redirectUri: env.META_REDIRECT_URI,
+    redirectUri: env.META_OAUTH_REDIRECT_URI,
     configId: env.META_LOGIN_CONFIG_ID,
     scopes: env.META_OAUTH_SCOPES,
     version: env.META_GRAPH_VERSION,

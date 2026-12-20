@@ -83,12 +83,41 @@ disponível como opção secundária **“Conexão manual (avançado)”**.
 | `META_APP_ID` | — | App ID do app da Meta. Obrigatório para habilitar o OAuth |
 | `META_APP_SECRET` | — | App Secret: valida webhook e troca o `code` no servidor. Obrigatório para o OAuth |
 | `META_LOGIN_CONFIG_ID` | — | Config ID do Login for Business / Unified Login. Quando presente, o diálogo usa `config_id` e não envia `scope` |
-| `PUBLIC_API_URL` | `http://localhost:<PORT>` (dev) | Base pública HTTPS da API sem barra final (padrão do `../automatize/api`; em dev, URL do túnel/redirecionador). Deriva `META_OAUTH_REDIRECT_URI` e a URL do webhook. Alias legado: `API_PUBLIC_URL` |
-| `META_OAUTH_REDIRECT_URI` | `PUBLIC_API_URL` + `/api/v1/social-accounts/oauth/callback`; em dev, se ausente, `http://localhost:<PORT>/api/v1/social-accounts/oauth/callback`; em `PRODUCTION` fica **vazio** se `META_OAUTH_REDIRECT_URI`/`PUBLIC_API_URL` não existirem | Callback do OAuth (**não é o webhook**); deve ser idêntico ao cadastrado na Meta e **HTTPS em produção** (HTTP só em localhost/127.0.0.1 em dev). Redirect ausente/inválido desabilita o OAuth (`enabled: false`, `503` no start) — nunca gera URL com localhost em produção. Alias legado: `META_REDIRECT_URI` |
+| `PUBLIC_API_URL` | `http://localhost:<PORT>` (dev) | Base pública HTTPS da API sem barra final. Em dev, use a URL HTTPS do túnel cloudflared apontando para o gateway local same-site (`npm run dev:gateway`, `npx cloudflared tunnel --url http://localhost:<GATEWAY_PORT>`) e abra o front por essa URL para o OAuth. Deriva `META_OAUTH_REDIRECT_URI` e a URL do webhook Meta. |
+| `META_OAUTH_REDIRECT_URI` | `PUBLIC_API_URL` + `/api/v1/social-accounts/oauth/callback`; em dev, se ausente, `http://localhost:<PORT>/api/v1/social-accounts/oauth/callback`; em `PRODUCTION` fica **vazio** se `META_OAUTH_REDIRECT_URI`/`PUBLIC_API_URL` não existirem | Callback do OAuth (**não é o webhook**); deve ser idêntico ao cadastrado na Meta e **HTTPS em produção** (HTTP só em localhost/127.0.0.1 em dev). Redirect ausente/inválido desabilita o OAuth (`enabled: false`, `503` no start) — nunca gera URL com localhost em produção. |
 | `META_OAUTH_SCOPES` | `pages_show_list,pages_read_engagement,pages_manage_engagement,pages_messaging,instagram_basic,instagram_manage_comments,instagram_manage_messages,business_management` | Escopos de fallback quando `META_LOGIN_CONFIG_ID` está vazio |
 | `META_OAUTH_STATE_TTL_MS` | `600000` (10 min) | Validade do `state` assinado (CSRF) |
 | `META_OAUTH_SESSION_TTL_MS` | `900000` (15 min) | Validade da sessão temporária de seleção de contas (`tb_oauthSessions`) |
-| `META_WEBHOOK_VERIFY_TOKEN` | — | Token do GET de verificação do webhook (`hub.verify_token`). Alias legado: `META_VERIFY_TOKEN` |
+| `META_WEBHOOK_VERIFY_TOKEN` | — | Token do GET de verificação do webhook (`hub.verify_token`) |
+
+### Desenvolvimento com túnel cloudflared (API + gateway same-site)
+
+O front **não** é exposto no túnel; a API continua em `PORT` (padrão `2222`) e o Vite em `5173`.
+Para testar OAuth em dev com a URL HTTPS do `trycloudflare` sem enfraquecer o cookie
+`HttpOnly; SameSite=Lax`:
+
+1. `npm run dev` na API (`2222`) e no FRONT (Vite `5173`, proxy `/api → http://localhost:2222`).
+2. `npm run dev:gateway` na API — gateway local em `http://localhost:<GATEWAY_PORT>` (exemplo
+   configurável `3000`; `API_TARGET`/`FRONT_TARGET` opcionais) encaminhando `/api* → API` e o
+   restante → Vite (headers, cookies, corpo cru, redirects e WebSocket/HMR preservados).
+3. `npx cloudflared tunnel --url http://localhost:<GATEWAY_PORT>` → URL
+   `https://xxxx.trycloudflare.com`.
+4. `PUBLIC_API_URL=https://<algo>.trycloudflare.com` no `.env` da API (sem barra final). O
+   callback derivado fica `${PUBLIC_API_URL}/api/v1/social-accounts/oauth/callback` e o webhook
+   `${PUBLIC_API_URL}/api/v1/social-accounts/webhooks/meta`.
+5. Abra o front pela URL do túnel (`https://<algo>.trycloudflare.com`) para front e API ficarem
+   no mesmo origin — o cookie de nonce OAuth é emitido e exigido no mesmo site. Se abrir o front em
+   `http://localhost:5173` com a API no túnel (cross-site), o cookie `SameSite=Lax` não cruza o
+   fluxo; isso é uma limitação de dev (não alteramos a segurança do cookie em produção). Para o
+   callback voltar ao mesmo origin, defina também `FRONT_URL=https://<algo>.trycloudflare.com`
+   durante o teste.
+
+Persistência: `JWT_KEY` persistente do `.env` assina o `state`; em dev, sem
+`TOKEN_ENCRYPTION_KEY`, a chave AES-256-GCM é derivada de `JWT_KEY` (trocar `JWT_KEY` invalida
+`state`/tokens derivados). A sessão OAuth pendente fica em `tb_oauthSessions` (MongoDB, TTL) e a
+sessão do usuário no `localStorage` + MongoDB; reiniciar a API/gateway ou trocar a URL efêmera do
+túnel não perde dados no banco, apenas o cookie/`localStorage` daquele origin (abra a nova URL e
+faça login novamente).
 | `META_GRAPH_VERSION` | `v21.0` | Versão usada no diálogo e na Graph API |
 | `META_GRAPH_BASE_URL` | `https://graph.facebook.com` | Base da Graph API (o diálogo usa `https://www.facebook.com/<versão>/dialog/oauth`) |
 | `TOKEN_ENCRYPTION_KEY` | derivada em dev | Chave AES-256-GCM dos tokens (sessão OAuth e `tb_socialAccounts`); obrigatória em produção |

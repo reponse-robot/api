@@ -4,7 +4,7 @@ import UserRouter from './modules/users/userRouter.ts'
 import CatalogRouter from './modules/catalog/catalogRouter.ts'
 import OrderRouter from './modules/orders/orderRouter.ts'
 import ExportRouter from './modules/export/exportRouter.ts'
-import PaymentWebhookRouter from './modules/webhooks/paymentWebhookRouter.ts'
+import CaktoAdminRouter from './modules/payments/cakto/caktoAdminRouter.ts'
 import MetaWebhookRouter from './modules/webhooks/metaWebhookRouter.ts'
 import PlanRouter from './modules/plans/planRouter.ts'
 import NotificationRouter from './modules/notifications/notificationRouter.ts'
@@ -25,9 +25,9 @@ router.get('/health', (_req, res) => {
 
 router.use('/auth', AuthRouter)
 router.use('/users', UserRouter)
-// Webhook da Meta no padrão do monorepo (../automatize/api): /<modulo>/webhooks/meta.
-// Montado ANTES de /social-accounts (que usa authMiddleware em todas as rotas).
-// O alias legado /webhooks/meta continua abaixo por compatibilidade.
+// Webhook da Meta no padrão <modulo>/webhooks/<provider>:
+// /api/v1/social-accounts/webhooks/meta. Montado ANTES de /social-accounts
+// (que usa authMiddleware em todas as rotas).
 router.use('/social-accounts/webhooks/meta', MetaWebhookRouter)
 router.use('/social-accounts', SocialAccountRouter)
 router.use('/automations', AutomationRouter)
@@ -40,8 +40,10 @@ router.use('/orders', OrderRouter)
 router.use('/plan', PlanRouter)
 router.use('/export', ExportRouter)
 router.use('/notifications', NotificationRouter)
-router.use('/webhooks/payments', PaymentWebhookRouter)
-router.use('/webhooks/meta', MetaWebhookRouter)
+// Admin Cakto: /api/v1/payments/cakto/* (authMiddleware + requireAdmin).
+// O webhook público POST /api/v1/payments/webhooks/cakto é montado em server.ts
+// ANTES do express.json() (corpo cru + limiter dedicado).
+router.use('/payments/cakto', CaktoAdminRouter)
 
 // Redirecionamento público dos links curtos (também montado na raiz em server.ts).
 router.get('/r/:slug', asyncHandler(ShortLinkController.redirect))

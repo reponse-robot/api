@@ -4,16 +4,17 @@ Este documento cobre os dois fluxos de webhook da API:
 
 1. **Meta (Instagram/Facebook)** → enfileira comentários em `tb_webhookQueue` → worker FIFO
    processa em lotes de 100 e envia resposta pública/DM via Graph API oficial.
-2. **Pagamento** → normaliza o evento, registra em `tb_webhookEvents` (idempotência) e aplica
-   assinatura/plano.
+2. **Cakto (pagamento)** → `POST /api/v1/payments/webhooks/cakto` autentica (HMAC sobre o corpo
+   cru ou `secret` do corpo), registra em `tb_caktoEvents` (idempotência) e processa
+   assinatura/plano pelo mapeamento local (`tb_caktoMappings`). Detalhes completos em
+   [`INTEGRACAO_CAKTO.md`](INTEGRACAO_CAKTO.md).
 
 A fila usa **MongoDB puro** (sem Redis e sem BullMQ). O desenho é o mesmo do documento de
 referência `docs/implementa_o_webhook_mongoose_e_fila_fifo.md` na raiz do projeto.
 
 ## 1. Webhook da Meta
 
-> Caminho principal (padrão do `../automatize/api`): `/api/v1/social-accounts/webhooks/meta`.
-> O alias legado `/api/v1/webhooks/meta` continua respondendo ao mesmo router.
+> Caminho único (padrão `<modulo>/webhooks/<provider>`): `/api/v1/social-accounts/webhooks/meta`.
 
 ### 1.1 Verificação (`GET /social-accounts/webhooks/meta`)
 
@@ -144,7 +145,8 @@ cada 30 ciclos; as rotas admin/cron chamam antes de processar.
 - **Serverless (Vercel)**: o worker não inicia. `vercel.json` agenda
   `GET /api/v1/queue/cron` a cada 5 minutos (`*/5 * * * *`), autenticado por
   `Authorization: Bearer <CRON_SECRET>` (ou `x-webhook-secret`/`secret` no corpo com
-  `PAYMENT_WEBHOOK_SECRET`; segredo em query string não é aceito; em dev sem segredos é aberto).
+  `PAYMENT_WEBHOOK_SECRET` (segredo alternativo apenas de rotinas agendadas); segredo em query
+  string não é aceito; em dev sem segredos é aberto).
   Cada chamada recupera travados e processa até 5 lotes.
 - **Admin**: `GET /api/v1/queue/stats` e `POST /api/v1/queue/run` (`{ batches: 1..10 }`).
   A aba **Fila e webhooks** em `/gestao` usa essas rotas.
@@ -160,70 +162,38 @@ cada 30 ciclos; as rotas admin/cron chamam antes de processar.
 | `QUEUE_LOCK_TIMEOUT_MS` | `300000` | tempo até considerar um item travado |
 | `QUEUE_WORKER_ENABLED` | `true` | liga/desliga o loop em servidor fixo |
 
-## 2. Webhook de pagamento
+## 2. Webhook Cakto (`/api/v1/payments/webhooks/cakto`)
 
-Rota: `POST /webhooks/payments/:provider` (`paymentWebhookController.ts`).
+Rota canônica: `POST /api/v1/payments/webhooks/cakto` (módulo `payments`), montada em
+`server.ts` **antes** do `express.json()` com `express.raw({ type: () => true, limit: '256kb' })`
+e limiter dedicado (1000 req/min). `GET` no mesmo caminho devolve health/diagnóstico sem segredos.
 
-### 2.1 Autenticação
+- **Autenticação fail-closed:** sem `CAKTO_WEBHOOK_SECRET` → `503`; HMAC-SHA256
+  `X-Cakto-Signature: v1=<hex>` sobre `${X-Cakto-Timestamp}.${corpoCru}` (tolerância
+  `CAKTO_WEBHOOK_TOLERANCE_SECONDS`, default 300, faixa 30–900; timestamp ausente/fora → `401`),
+  com fallback opcional pelo `secret` do corpo (`CAKTO_ALLOW_BODY_SECRET`, default `true`),
+  comparação em tempo constante e segredo nunca logado/persistido.
+- **Payload:** `{ event, data, secret? }`; `data` pode ser objeto ou array (Webhook V2 → 1 evento
+  por pedido). Allowlist sanitizada em `tb_caktoEvents.payload` (sem segredo, documento, telefone,
+  endereço ou cartão). Idempotência por `providerEventKey` derivada (ex.: `event:orderId` ou
+  `event:orderId:current_period`).
+- **Plano:** sempre do mapeamento local `tb_caktoMappings` (`offer.id` > `product.id`; apenas
+  `criador`, `pro`, `agencia`). Sem mapeamento ativo → `FAILED (unmapped-product)`, nada concedido.
+- **Processamento:** o webhook registra (`RECEIVED`) e responde `200 { received, created, duplicates }`;
+  a fila FIFO em memória processa em background (sweep no boot e a cada 15 min em servidor fixo).
+  Em serverless o handler aguarda a fila por até 5s e o admin pode usar
+  `POST /api/v1/payments/cakto/process` ou `POST /api/v1/payments/cakto/events/:id/retry`.
+- **Efeitos:** ativação/renovação aplica o plano (comprador sem conta é criado com senha forte
+  aleatória + e-mail de credenciais); cancelamento mantém o plano até o fim do período
+  (`cancelAtPeriodEnd=true`); inadimplência marca `past_due` sem revogar; refund/chargeback volta
+  para `free` preservando `manualAccess=true`; admin nunca é alterado; eventos mais antigos que
+  `lastEventAt` são ignorados (`stale-event`).
+- **Admin:** `GET /payments/cakto/events` (paginado, sem payload), `GET /payments/cakto/events/:id`,
+  `POST /payments/cakto/events/:id/retry`, `DELETE /payments/cakto/events/:id`,
+  `POST /payments/cakto/events/delete`, CRUD `/payments/cakto/mappings`, `GET /payments/cakto/status`
+  e `POST /payments/cakto/process`. A aba **Fila e webhooks** do painel usa essas rotas.
 
-- Header `x-webhook-secret` ou campo `secret` no corpo, comparados em tempo constante com
-  `PAYMENT_WEBHOOK_SECRET`.
-- Em produção sem segredo configurado → `503`. Segredo inválido → `401`.
-- Em desenvolvimento sem segredo, o endpoint aceita chamadas locais.
-
-### 2.2 Normalização
-
-O adaptador (`caktoAdapter.ts`) converte payloads específicos (ex.: Cakto) ou um payload já
-normalizado para o formato canônico:
-
-```json
-{
-  "eventId": "evt_123",
-  "type": "subscription.activated",
-  "email": "cliente@exemplo.com",
-  "plan": "criador",
-  "status": "active",
-  "currentPeriodStart": "2026-12-08T00:00:00.000Z",
-  "currentPeriodEnd": "2027-01-08T00:00:00.000Z",
-  "externalSubscriptionId": "sub_123"
-}
-```
-
-`plan` aceita `criador` (e legados `basic`/`plus`), `pro`, `agencia` ou plano customizado de
-`tb_plans`; `free` não é ativado por webhook. Os IDs de produto da Cakto podem ser mapeados por
-`CAKTO_PRODUCT_CRIADOR_ID` (legado `CAKTO_PRODUCT_BASIC_ID`), `CAKTO_PRODUCT_PRO_ID` e
-`CAKTO_PRODUCT_AGENCIA_ID`.
-
-### 2.3 Idempotência e aplicação
-
-1. Registra o evento em `tb_webhookEvents` com índice único `(provider, providerEventId)` e faz
-   um **claim atômico** (`processingAt` via `findOneAndUpdate` condicionado a `processedAt: null`
-   e `processingAt` nulo/antigo > 60s).
-   - Se já existe e `processedAt != null` → `{ duplicate: true }`.
-   - Se existe, `processedAt == null` e outra entrega está processando → `409` (retry do provedor).
-   - Se existe e `processedAt == null` sem claim ativo → reprocessa.
-   - Em falha ao aplicar, `processingAt` é liberado e `processedAt` continua nulo para retry.
-   - Ordenação: `eventAt` (ou `occurredAt`/`createdAt`/`timestamp` do payload; o adaptador Cakto
-   extrai `createdAt`/`created_at`/`paidAt`) mais antigo que o `lastEventAt` da assinatura é
-   registrado mas não sobrescreve o estado (`stale: true`).
-2. Aplica o efeito conforme o tipo:
-
-| Tipo | Efeito |
-| --- | --- |
-| `subscription.activated`, `subscription.renewed`, `payment.succeeded` | cria/atualiza assinatura; aplica `plan` normalizado, `manualAccess=false`, `planSource=webhook`, `planUpdatedAt=now` |
-| `subscription.canceled` | assinatura `status=canceled`, `cancelAtPeriodEnd=true`; mantém o plano até `currentPeriodEnd` |
-| `subscription.expired`, `subscription.revoked`, `payment.refunded`, `payment.chargeback` | revoga para `free` (preserva `manualAccess=true` e admin) |
-
-3. Se o usuário for `type=admin`: a assinatura é registrada, mas o plano/acesso não muda.
-4. Se o e-mail não existir em evento de ativação:
-   - cria a conta já ativa, verificada, com o plano pago, `planSource=webhook`;
-   - senha provisória gerada aleatoriamente por `generatePassword(14)` (`helpers/password.ts`,
-     `crypto.randomInt`, maiúscula/minúscula/dígito/símbolo) com hash bcrypt;
-   - envia e-mail de credenciais (sem bloquear a resposta); se o envio falhar, registra log
-     para o suporte reenviar ou o admin definir senha (`PATCH /users/:userId/password`).
-5. Falha ao aplicar deixa `processedAt=null`; uma nova entrega do mesmo `eventId` tenta de novo.
-6. `GET /webhooks/payments/events` (admin) lista os últimos eventos para diagnóstico; a aba
-   **Fila e webhooks** do painel mostra os 12 mais recentes.
+Contrato completo, HMAC, allowlist, eventos e limitações: [`INTEGRACAO_CAKTO.md`](INTEGRACAO_CAKTO.md).
 
 ## 3. Como testar localmente
 
@@ -270,5 +240,7 @@ normalizado para o formato canônico:
 - Loop guard ignora comentários da própria conta; cooldown gera `SKIPPED_COOLDOWN`; cota cheia
   gera `SKIPPED_QUOTA`.
 - Token inválido (código Meta 190/102) marca a conta como `needs_reconnect`.
-- Webhook de pagamento: duplicata responde `duplicate: true`, comprador novo é criado com senha
-  aleatória forte enviada por e-mail (não existe senha fixa), admin não é alterado.
+- Webhook Cakto: sem `CAKTO_WEBHOOK_SECRET` responde 503; assinatura inválida/timestamp expirado
+  responde 401; duplicata não reprocessa; produto/oferta sem mapeamento fica `FAILED`
+  (`unmapped-product`) sem conceder; comprador novo é criado com senha aleatória forte enviada
+  por e-mail; admin não é alterado; reprocessar não duplica concessão.

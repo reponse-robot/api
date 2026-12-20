@@ -3,7 +3,7 @@ import express from 'express'
 import type { ErrorRequestHandler, Request, Response } from 'express'
 import cors from 'cors'
 import { corsOriginCallback } from './config/cors.ts'
-import { env, isProduction } from './config/env.ts'
+import { env, isProduction, CAKTO_WEBHOOK_PATH } from './config/env.ts'
 import { connectDB } from './providers/mongoose.ts'
 import router from './router.ts'
 import { migratePlanCatalog } from './modules/catalog/catalogSeed.ts'
@@ -13,6 +13,10 @@ import { clearExpiredEmailVerificationTokens } from './modules/auth/authService.
 import { startQueueWorker, stopQueueWorker } from './modules/queue/queueWorker.ts'
 import ShortLinkController from './modules/shortLinks/shortLinkController.ts'
 import { asyncHandler } from './helpers/http.ts'
+import { rateLimit } from './middleware/rateLimit.middleware.ts'
+import CaktoController from './modules/payments/cakto/caktoController.ts'
+import CaktoProcessor from './modules/payments/cakto/caktoProcessor.ts'
+import { purgeExpiredCaktoEvents } from './modules/payments/cakto/caktoRetention.ts'
 
 const app = express()
 
@@ -31,6 +35,29 @@ app.set('trust proxy', env.TRUST_PROXY)
 // `credentials: true` é necessário para o cookie HttpOnly de nonce do OAuth da
 // Meta (POST /social-accounts/oauth/start cross-origin com credentials include).
 app.use(cors({ origin: corsOriginCallback, credentials: true }))
+
+// Webhook Cakto — HMAC sobre o CORPO CRU: `express.raw` (sem parse), limiter
+// DEDICADO e montado ANTES do express.json()/limiter global. A rota é pública
+// e fail-closed (sem CAKTO_WEBHOOK_SECRET responde 503).
+const caktoWebhookLimiter = rateLimit({
+  name: 'cakto-webhook',
+  windowMs: 60 * 1000,
+  max: 1000,
+})
+const ensureDbForWebhook = asyncHandler(async (_req, _res, next) => {
+  await connectDB()
+  await migratePlanCatalog()
+  await migrateUserTypes()
+  next()
+})
+app.post(
+  CAKTO_WEBHOOK_PATH,
+  caktoWebhookLimiter,
+  express.raw({ type: () => true, limit: '256kb' }),
+  ensureDbForWebhook,
+  asyncHandler(CaktoController.receive),
+)
+app.get(CAKTO_WEBHOOK_PATH, CaktoController.health)
 
 // Guarda o corpo bruto para validar a assinatura x-hub-signature-256 da Meta.
 app.use(
@@ -73,6 +100,16 @@ const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
     return
   }
 
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'type' in error &&
+    (error as { type?: unknown }).type === 'entity.too.large'
+  ) {
+    res.status(413).json({ success: false, message: 'Payload muito grande.' })
+    return
+  }
+
   if (typeof error === 'object' && error !== null && 'code' in error && error.code === 11000) {
     res.status(409).json({ success: false, message: 'Registro duplicado.' })
     return
@@ -98,6 +135,13 @@ if (!isServerless) {
       void clearExpiredEmailVerificationTokens().catch((error) => {
         console.error('[confirmação] falha na limpeza inicial:', error)
       })
+      void purgeExpiredCaktoEvents().catch((error) => {
+        console.error('[Cakto] falha no expurgo inicial de logs:', error)
+      })
+      // Retoma eventos Cakto que ficaram RECEIVED (ex.: queda no boot anterior).
+      void CaktoProcessor.sweep(100).catch((error) => {
+        console.error('[Cakto] falha no sweep inicial:', error)
+      })
       const day = 24 * 60 * 60 * 1000
       setInterval(() => {
         void expireOverdueSubscriptions().catch((error) => {
@@ -106,7 +150,17 @@ if (!isServerless) {
         void clearExpiredEmailVerificationTokens().catch((error) => {
           console.error('[confirmação] falha na limpeza diária:', error)
         })
+        void purgeExpiredCaktoEvents().catch((error) => {
+          console.error('[Cakto] falha no expurgo diário de logs:', error)
+        })
       }, day)
+      // Sweep dos eventos Cakto pendentes a cada 15 minutos (servidor fixo).
+      const caktoSweep = setInterval(() => {
+        void CaktoProcessor.sweep(100).catch((error) => {
+          console.error('[Cakto] falha no sweep periódico:', error)
+        })
+      }, 15 * 60 * 1000)
+      caktoSweep.unref?.()
 
       // Worker FIFO em MongoDB (lotes de 100). Em serverless, use /queue/cron.
       if (env.QUEUE_WORKER_ENABLED) {
@@ -116,11 +170,21 @@ if (!isServerless) {
 
       app.listen(env.PORT, () => {
         console.log(`🚀 Comentou API em http://localhost:${env.PORT}/api/v1`)
-        const metaBase = env.PUBLIC_API_URL
-        console.log(`[Meta] OAuth callback: ${env.META_REDIRECT_URI || '(não configurado)'}`)
+        const publicBase = env.PUBLIC_API_URL
+        console.log(`[Meta] OAuth callback: ${env.META_OAUTH_REDIRECT_URI || '(não configurado)'}`)
         console.log(
-          `[Meta] Webhook: ${metaBase ? `${metaBase}${env.META_WEBHOOK_PATH}` : `${env.META_WEBHOOK_PATH} (defina PUBLIC_API_URL)`}`,
+          `[Meta] Webhook: ${publicBase ? `${publicBase}${env.META_WEBHOOK_PATH}` : `${env.META_WEBHOOK_PATH} (defina PUBLIC_API_URL)`}`,
         )
+        const caktoUrl =
+          env.CAKTO_WEBHOOK_URL ||
+          (publicBase ? `${publicBase}${CAKTO_WEBHOOK_PATH}` : null)
+        if (env.CAKTO_WEBHOOK_SECRET) {
+          console.log(
+            `[Cakto] Webhook: ${caktoUrl ?? `${CAKTO_WEBHOOK_PATH} (defina PUBLIC_API_URL ou CAKTO_WEBHOOK_URL)`}`,
+          )
+        } else {
+          console.warn('[Cakto] CAKTO_WEBHOOK_SECRET ausente — o webhook responderá 503')
+        }
       })
     })
     .catch(() => {

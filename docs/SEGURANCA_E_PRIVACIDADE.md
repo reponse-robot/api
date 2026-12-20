@@ -52,11 +52,27 @@
   crons e `hub.verify_token`.
 - Assinatura da Meta (`x-hub-signature-256`) validada com HMAC-SHA256 sobre o corpo bruto
   (`req.rawBody`), antes de qualquer parsing de negócio.
-- Sem `META_APP_SECRET` ou `PAYMENT_WEBHOOK_SECRET`, os respectivos endpoints respondem `503`
-  em produção. Em desenvolvimento, ficam abertos para testes locais.
+- Sem `META_APP_SECRET`, o webhook da Meta responde `503` em produção (em desenvolvimento fica
+  aberto). Sem `CAKTO_WEBHOOK_SECRET`, o webhook Cakto responde `503` em qualquer ambiente
+  (fail-closed).
+- **Webhook Cakto:** HMAC-SHA256 `X-Cakto-Signature: v1=<hex>` sobre
+  `${X-Cakto-Timestamp}.${corpoCru}` (corpo lido com `express.raw` antes do `express.json`),
+  tolerância anti-replay configurável (`CAKTO_WEBHOOK_TOLERANCE_SECONDS`, default 300, faixa
+  30–900), comparação em tempo constante contra um ou vários segredos (`CAKTO_WEBHOOK_SECRET`,
+  separados por vírgula) e fallback opcional pelo `secret` do corpo (`CAKTO_ALLOW_BODY_SECRET`,
+  default `true`). O segredo nunca é logado nem persistido; apenas um hash de diagnóstico fica
+  disponível. A rota tem limiter dedicado (1000 req/min) e montagem antes do `express.json()`.
+- **LGPD no webhook Cakto:** o payload persistido é uma allowlist (sem `secret`, documento,
+  telefone, endereço, nascimento ou blocos de cartão/meio de pagamento). Retenção padrão de 30
+  dias (`CAKTO_EVENTS_RETENTION_DAYS`, `0` desliga), além de exclusão manual pelo admin.
+- O webhook Cakto é **fail-closed no mapeamento**: sem mapeamento local ativo
+  (`tb_caktoMappings`, apenas `criador`/`pro`/`agencia`) nada é concedido (`FAILED /
+  unmapped-product`). Não há confirmação do pedido via API da Cakto nesta entrega (ver limitações
+  em `INTEGRACAO_CAKTO.md`).
 - `CRON_SECRET` (`Authorization: Bearer`) ou `PAYMENT_WEBHOOK_SECRET` (header
-  `x-webhook-secret`/campo `secret` no corpo) protegem `/queue/cron`, `/notifications/weekly-cron`
-  e `/plan/expire-cron`. Segredos em query string não são aceitos.
+  `x-webhook-secret`/campo `secret` no corpo — segredo alternativo apenas de rotinas agendadas)
+  protegem `/queue/cron`, `/notifications/weekly-cron` e `/plan/expire-cron`. Segredos em query
+  string não são aceitos.
 
 ## 4. Tokens de contas sociais
 
@@ -119,9 +135,12 @@
 
 ## 8. Boas práticas de operação
 
-- Rotacionar `JWT_KEY`, `TOKEN_ENCRYPTION_KEY`, `PAYMENT_WEBHOOK_SECRET`, `META_APP_SECRET` e
-  `CRON_SECRET` em caso de suspeita. Trocar `TOKEN_ENCRYPTION_KEY` exige recriptografar os
-  tokens existentes (ou recadastrar as contas sociais).
-- Monitorar `tb_webhookQueue` (`failed`), `tb_webhookEvents` pendentes e logs de e-mail não
+- Rotacionar `JWT_KEY`, `TOKEN_ENCRYPTION_KEY`, `CAKTO_WEBHOOK_SECRET`, `PAYMENT_WEBHOOK_SECRET`
+  (crons), `META_APP_SECRET` e `CRON_SECRET` em caso de suspeita. Trocar `TOKEN_ENCRYPTION_KEY`
+  exige recriptografar os tokens existentes (ou recadastrar as contas sociais). Em dev, os tokens
+  são derivados de `JWT_KEY` quando `TOKEN_ENCRYPTION_KEY` não está definida: trocar `JWT_KEY`
+  invalida `state` OAuth e tokens derivados.
+- Monitorar `tb_webhookQueue` (`failed`), eventos `tb_caktoEvents` com status `FAILED`/`RECEIVED`
+  pendentes (aba **Fila e webhooks** → Reprocessar/Processar pendentes) e logs de e-mail não
   entregue.
 - Habilitar backups no MongoDB Atlas e alertas de acesso.

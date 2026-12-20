@@ -10,7 +10,8 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test tests/helpers.test.ts tests/oauth.test.ts"
+    "test": "node --import tsx --test tests/helpers.test.ts tests/oauth.test.ts tests/cakto.test.ts tests/gateway.test.ts",
+    "dev:gateway": "node scripts/dev-gateway.mjs"
   },
   "license": "ISC",
   "dependencies": {

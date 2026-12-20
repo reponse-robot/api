@@ -41,7 +41,7 @@ export default class MetaWebhookController {
     const token = str(req.query['hub.verify_token'])
     const challenge = str(req.query['hub.challenge'])
 
-    if (mode === 'subscribe' && env.META_VERIFY_TOKEN && safeEqual(token, env.META_VERIFY_TOKEN)) {
+    if (mode === 'subscribe' && env.META_WEBHOOK_VERIFY_TOKEN && safeEqual(token, env.META_WEBHOOK_VERIFY_TOKEN)) {
       res.status(200).type('text/plain').send(challenge)
       return
     }

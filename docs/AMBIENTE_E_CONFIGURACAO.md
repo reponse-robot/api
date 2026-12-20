@@ -9,10 +9,10 @@ obrigatórias.
 | Variável | Padrão | Descrição |
 | --- | --- | --- |
 | `ENVIRONMENT` | `DEVELOP` | `PRODUCTION` ativa exigências de produção |
-| `PORT` | `2222` | porta HTTP |
+| `PORT` | `2222` | porta HTTP real da API |
 | `TRUST_PROXY` | `1` | saltos de proxy confiados por `req.ip` (rate limit). `1` para Vercel/um proxy reverso; `0` desliga; ou número de saltos |
-| `PUBLIC_API_URL` | `http://localhost:<PORT>` (em `SHORT_DOMAIN`/dev) | base pública HTTPS da API, **sem barra final** — mesmo padrão do `../automatize/api`. Em dev use a URL do túnel/redirecionador (ex.: `https://xxxx.trycloudflare.com`); em produção ex.: `https://api.comentou.app.br`. Deriva o redirect OAuth padrão (`/api/v1/social-accounts/oauth/callback`), a URL do webhook (`/api/v1/social-accounts/webhooks/meta`) e `SHORT_DOMAIN`. Alias legado: `API_PUBLIC_URL` |
-| `JWT_KEY` | — | segredo do JWT; **obrigatório em produção** (erro no boot se ausente) |
+| `PUBLIC_API_URL` | — | base pública HTTPS da API, **sem barra final**. Em produção ex.: `https://api.comentou.app.br`. Em dev com túnel cloudflared, a URL HTTPS gerada (ex.: `https://xxxx.trycloudflare.com`). Deriva o redirect OAuth padrão (`/api/v1/social-accounts/oauth/callback`), a URL do webhook Meta, a URL exibida do webhook Cakto e `SHORT_DOMAIN`. |
+| `JWT_KEY` | — | segredo do JWT (e do `state` OAuth); **obrigatório em produção** (erro no boot se ausente). Use um valor persistente no `.env` — não há segredo aleatório por processo. |
 | `JWT_EXPIRES_IN` | `7d` | validade do token |
 | `FRONT_URL` / `APP_URL` | `http://localhost:5173` | URL pública do front usada em e-mails e CORS; `FRONT_URL` tem prioridade |
 | `CORS_ORIGINS` | — | origens extras permitidas, separadas por vírgula |
@@ -21,6 +21,42 @@ CORS (`src/config/cors.ts`): em produção, libera `https://comentou.app.br`,
 `https://www.comentou.app.br`, `https://comentou-front.vercel.app`, previews `https://comentou-*.vercel.app` e `CORS_ORIGINS`
 (origens `localhost` são filtradas de `CORS_ORIGINS` em produção). Em desenvolvimento, qualquer
 origem é aceita.
+
+### 1.1 Desenvolvimento com túnel (cloudflared) — somente API + gateway same-site
+
+O front **não** é exposto no túnel. A porta `3000` **não** é a porta da API: é o exemplo de
+`GATEWAY_PORT` para um gateway local opcional de desenvolvimento (`API/scripts/dev-gateway.mjs`,
+`npm run dev:gateway`), que faz o túnel e a API/front parecerem o mesmo site.
+
+1. `npm run dev` na **API** (porta `PORT`, padrão `2222`) e no **FRONT** (Vite em `5173`, proxy
+   `/api → http://localhost:2222`).
+2. `npm run dev:gateway` na **API** — gateway em `http://localhost:<GATEWAY_PORT>` (exemplo
+   `3000`, configurável por `GATEWAY_PORT`). Encaminha `/api*` para `API_TARGET` (default
+   `http://localhost:2222`) e os demais paths para `FRONT_TARGET` (default
+   `http://localhost:5173`), preservando headers (cookie, authorization, `set-cookie`,
+   `x-forwarded-*`), query, método, corpo cru, status, redirects `Location` e WebSocket/HMR.
+3. `npx cloudflared tunnel --url http://localhost:<GATEWAY_PORT>` gera a URL HTTPS
+   `https://<algo>.trycloudflare.com`.
+4. No `.env` da API: `PUBLIC_API_URL=https://<algo>.trycloudflare.com` (sem barra final). O
+   redirect OAuth derivado é `${PUBLIC_API_URL}/api/v1/social-accounts/oauth/callback`; os webhooks
+   são `${PUBLIC_API_URL}/api/v1/social-accounts/webhooks/meta` (Meta) e
+   `${PUBLIC_API_URL}/api/v1/payments/webhooks/cakto` (Cakto). `FRONT_URL` local padrão continua
+   `http://localhost:5173`.
+5. Para testar OAuth pelo túnel, abra o front pela própria URL do túnel
+   (`https://<algo>.trycloudflare.com`): front e API ficam no mesmo origin e o cookie
+   `HttpOnly; SameSite=Lax` do nonce OAuth funciona (defina `FRONT_URL=https://<algo>.trycloudflare.com`
+   nesse teste se quiser que o callback volte ao mesmo origin). Com o front em
+   `localhost:5173` e a API no túnel, eles são cross-site e o cookie `SameSite=Lax` não cruza o
+   fluxo — limitação de dev, sem enfraquecer o cookie de produção. Webhooks não dependem de cookie.
+
+Persistência em dev: `JWT_KEY` vem do `.env` (persistente) e assina o `state` OAuth; sem
+`TOKEN_ENCRYPTION_KEY`, a chave AES-256-GCM dos tokens é derivada de `JWT_KEY` (trocar `JWT_KEY`
+invalida `state`/tokens derivados). Sessão do usuário = JWT no `localStorage` (`comentou.auth`) +
+usuário no MongoDB; sessão OAuth pendente em `tb_oauthSessions` (TTL, tokens criptografados);
+contas/tokens em `tb_socialAccounts`; eventos/mapeamentos Cakto em
+`tb_caktoEvents`/`tb_caktoMappings`. Reiniciar gateway/API ou mudar a URL efêmera do
+`trycloudflare` não perde dados no banco — só o cookie/`localStorage` daquele origin muda (abra a
+nova URL e faça login novamente; a sessão OAuth pendente continua válida até o TTL).
 
 ## 2. Banco de dados
 
@@ -41,24 +77,23 @@ das rotas.
 | `META_APP_ID` | — | App ID do app da Meta; **obrigatório para habilitar o OAuth** (sem ele o botão automático fica indisponível e só a conexão manual funciona) |
 | `META_APP_SECRET` | — | App Secret para validar `x-hub-signature-256` e trocar o `code` OAuth no servidor; **obrigatório em produção** (sem ele o webhook responde 503) e para o OAuth |
 | `META_LOGIN_CONFIG_ID` | — | Configuration ID do Facebook Login for Business / Unified Login. Quando definido, o diálogo usa `config_id` e ignora `META_OAUTH_SCOPES`. Sem ele, o OAuth usa os escopos de fallback |
-| `META_OAUTH_REDIRECT_URI` | `PUBLIC_API_URL` + `/api/v1/social-accounts/oauth/callback`; em dev, se ausente, `http://localhost:<PORT>/api/v1/social-accounts/oauth/callback`; em `PRODUCTION` fica **vazio** se `META_OAUTH_REDIRECT_URI`/`PUBLIC_API_URL` não existirem | URL de callback do OAuth (**não é o webhook**); precisa ser **idêntica** à cadastrada no app da Meta e **HTTPS em produção** (HTTP só em localhost/127.0.0.1 em dev). Em produção defina explicitamente (ex.: `https://api.comentou.app.br/api/v1/social-accounts/oauth/callback`); sem redirect válido o OAuth fica desabilitado e nunca é gerada URL com localhost. Alias legado aceito: `META_REDIRECT_URI` |
+| `META_OAUTH_REDIRECT_URI` | `PUBLIC_API_URL` + `/api/v1/social-accounts/oauth/callback`; em dev, se `PUBLIC_API_URL` faltar, `http://localhost:<PORT>/api/v1/social-accounts/oauth/callback`; em `PRODUCTION` fica **vazio** se `META_OAUTH_REDIRECT_URI`/`PUBLIC_API_URL` não existirem | URL de callback do OAuth (**não é o webhook**); precisa ser **idêntica** à cadastrada no app da Meta e **HTTPS em produção** (HTTP só em localhost/127.0.0.1 em dev). Em produção defina explicitamente (ex.: `https://api.comentou.app.br/api/v1/social-accounts/oauth/callback`); sem redirect válido o OAuth fica desabilitado e nunca é gerada URL com localhost. |
 | `META_OAUTH_SCOPES` | `pages_show_list,pages_read_engagement,pages_manage_engagement,pages_messaging,instagram_basic,instagram_manage_comments,instagram_manage_messages,business_management` | escopos usados quando não há `META_LOGIN_CONFIG_ID` |
 | `META_OAUTH_STATE_TTL_MS` | `600000` (10 min) | validade do `state` assinado do OAuth (HMAC-SHA256) |
 | `META_OAUTH_SESSION_TTL_MS` | `900000` (15 min) | validade da sessão temporária de seleção de contas (`tb_oauthSessions`, índice TTL) |
-| `META_WEBHOOK_VERIFY_TOKEN` | — | token de verificação do webhook (`hub.verify_token`), igual ao cadastrado no painel da Meta. Alias legado: `META_VERIFY_TOKEN` |
+| `META_WEBHOOK_VERIFY_TOKEN` | — | token de verificação do webhook (`hub.verify_token`), igual ao cadastrado no painel da Meta |
+| `META_GRAPH_VERSION` | `v21.0` | versão da Graph API e do diálogo OAuth |
+| `META_GRAPH_BASE_URL` | `https://graph.facebook.com` | base da Graph API |
+| `META_GRAPH_ENABLED` | `true` | `false` força envios simulados apenas em desenvolvimento; em produção é erro explícito |
+| `TOKEN_ENCRYPTION_KEY` | derivada em dev | 64 hex ou base64 de 32 bytes para AES-256-GCM (tokens das contas e das sessões OAuth); em dev é derivada de `JWT_KEY`; **obrigatória em produção** no primeiro uso |
 
-**URLs da Meta (padrão adotado do `../automatize/api`)** — todas derivam de `PUBLIC_API_URL`:
+**URLs da Meta** — todas derivam de `PUBLIC_API_URL` (sem aliases):
 
 | Uso | Caminho na API | Exemplo com `PUBLIC_API_URL=https://api.comentou.app.br` |
 | --- | --- | --- |
 | Callback OAuth | `/api/v1/social-accounts/oauth/callback` | `https://api.comentou.app.br/api/v1/social-accounts/oauth/callback` |
-| Webhook Meta (principal) | `/api/v1/social-accounts/webhooks/meta` | `https://api.comentou.app.br/api/v1/social-accounts/webhooks/meta` |
-| Webhook Meta (alias legado) | `/api/v1/webhooks/meta` | `https://api.comentou.app.br/api/v1/webhooks/meta` |
-| Webhook de pagamento | `/api/v1/webhooks/payments/:provider` | `https://api.comentou.app.br/api/v1/webhooks/payments/cakto` |
-| `META_GRAPH_VERSION` | `v21.0` | versão da Graph API e do diálogo OAuth |
-| `META_GRAPH_BASE_URL` | `https://graph.facebook.com` | base da Graph API |
-| `META_GRAPH_ENABLED` | `true` | `false` força envios simulados apenas em desenvolvimento; em produção é erro explícito |
-| `TOKEN_ENCRYPTION_KEY` | derivada em dev | 64 hex ou base64 de 32 bytes para AES-256-GCM (tokens das contas e das sessões OAuth); **obrigatória em produção** no primeiro uso |
+| Webhook Meta | `/api/v1/social-accounts/webhooks/meta` | `https://api.comentou.app.br/api/v1/social-accounts/webhooks/meta` |
+| Webhook Cakto | `/api/v1/payments/webhooks/cakto` | `https://api.comentou.app.br/api/v1/payments/webhooks/cakto` |
 
 OAuth oficial da Meta: passo a passo do app (casos de uso, `config_id`, redirect URI, webhook,
 App Review) em [`META_OAUTH.md`](META_OAUTH.md). `GET /api/v1/social-accounts/oauth/status`
@@ -75,7 +110,7 @@ variável de ambiente).
 
 Gerar chave: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
 
-## 4. Fila FIFO e cron
+## 4. Fila FIFO, crons e gateway dev
 
 | Variável | Padrão | Descrição |
 | --- | --- | --- |
@@ -85,23 +120,36 @@ Gerar chave: `node -e "console.log(require('crypto').randomBytes(32).toString('h
 | `QUEUE_MAX_ATTEMPTS` | `3` | tentativas por item |
 | `QUEUE_LOCK_TIMEOUT_MS` | `300000` | tempo para considerar item travado |
 | `QUEUE_WORKER_ENABLED` | `true` | liga o worker contínuo em servidor fixo |
-| `CRON_SECRET` | — | segredo do Vercel Cron (`Authorization: Bearer`); aceito em `/queue/cron`, `/notifications/weekly-cron` (header apenas, sem query string) |
+| `CRON_SECRET` | — | segredo do Vercel Cron (`Authorization: Bearer`); aceito em `/queue/cron`, `/notifications/weekly-cron` e `/plan/expire-cron` (header apenas, sem query string) |
+| `PAYMENT_WEBHOOK_SECRET` | — | segredo alternativo **apenas das rotinas agendadas** (`/queue/cron` via `x-webhook-secret`/`secret` no corpo, `/notifications/weekly-cron` e `/plan/expire-cron`). Não é usado pelo webhook Cakto. |
 | `SHORT_DOMAIN` | `PUBLIC_API_URL` ou `http://localhost:<PORT>` | domínio dos links `/r/:slug` |
 | `CLICK_IP_SALT` | `JWT_KEY` ou `comentou-dev-salt` | sal do hash de IP nos cliques |
+| `GATEWAY_PORT` | `3000` (exemplo; opcional) | porta do gateway local de desenvolvimento (`npm run dev:gateway`). Não altera `PORT` da API. |
+| `API_TARGET` / `FRONT_TARGET` | `http://localhost:2222` / `http://localhost:5173` | destinos do gateway dev para `/api*` e demais paths |
 
 No `vercel.json`:
 
 - `GET /api/v1/notifications/weekly-cron` — `0 11 * * 1` (segundas, 11h UTC);
 - `GET /api/v1/queue/cron` — `*/5 * * * *` (a cada 5 minutos).
 
-## 5. Planos e pagamentos
+## 5. Planos e pagamentos (webhook Cakto)
+
+O catálogo comercial tem `free` (gratuito) + **3 planos pagos**: `criador`, `pro` e `agencia`.
+O webhook Cakto só concede os 3 planos pagos, sempre pelo **mapeamento local no banco**
+(`tb_caktoMappings`, editável em `/gestao` → **Fila e webhooks**), com prioridade de `offer.id`
+sobre `product.id` — o plano nunca vem de variáveis de ambiente por produto.
 
 | Variável | Padrão | Descrição |
 | --- | --- | --- |
-| `PAYMENT_WEBHOOK_SECRET` (ou `WEBHOOK_CAKTO_PASS`) | — | segredo de webhooks de pagamento, `/plan/expire-cron`, `/queue/cron` e `/notifications/weekly-cron`; **obrigatório em produção** |
-| `CAKTO_PRODUCT_CRIADOR_ID` (ou legado `CAKTO_PRODUCT_BASIC_ID`) | — | produto Cakto que libera o plano Criador |
-| `CAKTO_PRODUCT_PRO_ID` | — | produto Cakto que libera o Pro |
-| `CAKTO_PRODUCT_AGENCIA_ID` | — | produto Cakto que libera a Agência |
+| `CAKTO_WEBHOOK_SECRET` | — | segredo(s) do webhook (HMAC `X-Cakto-Signature` e fallback `secret` do corpo). Vários webhooks = separados por vírgula. **Sem ele o webhook responde 503.** |
+| `CAKTO_ALLOW_BODY_SECRET` | `true` | aceita o `secret` do corpo como fallback quando não há HMAC válido |
+| `CAKTO_WEBHOOK_TOLERANCE_SECONDS` | `300` | tolerância do `X-Cakto-Timestamp` (faixa 30–900) |
+| `CAKTO_WEBHOOK_URL` | — | URL pública do webhook para log/diagnóstico (opcional; padrão `PUBLIC_API_URL + /api/v1/payments/webhooks/cakto`) |
+| `CAKTO_EVENTS_RETENTION_DAYS` | `30` | retenção dos logs do webhook em dias (`0` desliga o expurgo) |
+| `CRON_SECRET` / `PAYMENT_WEBHOOK_SECRET` | — | rotinas agendadas (ver §4) |
+
+Detalhes completos (HMAC, payload, allowlist, mapeamento, admin API) em
+[`INTEGRACAO_CAKTO.md`](INTEGRACAO_CAKTO.md).
 
 ## 6. Administração
 
@@ -135,22 +183,28 @@ Identidade dos e-mails: marca **Comentou**, cores `#d91a70`, `#7c3aed` e `#f9731
 ```env
 ENVIRONMENT=DEVELOP
 PORT=2222
-JWT_KEY=dev-secret
+JWT_KEY=dev-secret-persistente
 MONGO_URI=mongodb://127.0.0.1:27017/comentou
 FRONT_URL=http://localhost:5173
+# Em dev com túnel cloudflared apontando para o gateway (npm run dev:gateway):
+# PUBLIC_API_URL=https://xxxx.trycloudflare.com
 META_GRAPH_ENABLED=false
 QUEUE_WORKER_ENABLED=true
+# CAKTO_WEBHOOK_SECRET=segredo-do-webhook-cakto
 ```
 
 ## 9. Produção — checklist
 
 - [ ] `JWT_KEY` forte e exclusivo (também assina o `state` do OAuth)
 - [ ] `TOKEN_ENCRYPTION_KEY` de 32 bytes
+- [ ] `PUBLIC_API_URL` público HTTPS (sem barra final)
 - [ ] `META_APP_ID`, `META_APP_SECRET` e `META_WEBHOOK_VERIFY_TOKEN`
 - [ ] `META_OAUTH_REDIRECT_URI` explícito e **HTTPS** (`https://<API>/api/v1/social-accounts/oauth/callback`), idêntico ao app da Meta (sem ele e sem `PUBLIC_API_URL` o OAuth fica desabilitado em produção)
 - [ ] Front e API no mesmo site (ex.: `comentou.app.br` + `api.comentou.app.br`) para o cookie `SameSite=Lax` do OAuth; CORS com `credentials: true` e front com `credentials: 'include'` (já no código)
 - [ ] `META_LOGIN_CONFIG_ID` do Login for Business (ou `META_OAUTH_SCOPES` revisados)
-- [ ] `PAYMENT_WEBHOOK_SECRET` e `CRON_SECRET`
+- [ ] `CAKTO_WEBHOOK_SECRET` configurado e URL do webhook cadastrada no painel da Cakto; `CAKTO_ALLOW_BODY_SECRET=false` se todos os webhooks usarem HMAC
+- [ ] Mapeamentos produto/oferta → plano (`criador`/`pro`/`agencia`) cadastrados no admin
+- [ ] `CRON_SECRET` (e, se usar `PAYMENT_WEBHOOK_SECRET` para crons, defina-o também)
 - [ ] `FRONT_URL=https://comentou.app.br` (nunca localhost)
 - [ ] `SHORT_DOMAIN` público apontando para a API/domínio curto
 - [ ] Provedor de e-mail configurado (Resend ou SMTP)

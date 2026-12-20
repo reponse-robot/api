@@ -1,9 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-process.env['CAKTO_PRODUCT_CRIADOR_ID'] = 'prod_criador'
-process.env['CAKTO_PRODUCT_PRO_ID'] = 'prod_pro'
-process.env['CAKTO_PRODUCT_AGENCIA_ID'] = 'prod_agencia'
 process.env['ENVIRONMENT'] = 'DEVELOP'
 
 test('str, optStr, num e isEmail normalizam entradas', async () => {
@@ -171,44 +168,4 @@ test('generatePassword gera senhas fortes, aleatórias e com todas as classes', 
   assert.match(first, /[0-9]/)
   assert.match(first, /[!@#$%&*]/)
   assert.equal(generatePassword(4).length, 12)
-})
-
-test('adaptador da Cakto mapeia eventos e planos por produto', async () => {
-  const { isCaktoPayload, normalizeCakto } = await import('../src/modules/webhooks/caktoAdapter.ts')
-
-  const payload = {
-    event: 'purchase_approved',
-    data: {
-      id: 'sale_1',
-      customer: { email: 'Cliente@Exemplo.com', name: 'Cliente Teste' },
-      product: { id: 'prod_pro' },
-      subscription: { id: 'sub_1', next_payment_date: '2027-01-20T00:00:00.000Z' },
-    },
-  }
-  assert.equal(isCaktoPayload(payload), true)
-  const normalized = normalizeCakto(payload)
-  assert.ok(normalized)
-  assert.equal(normalized.type, 'subscription.activated')
-  assert.equal(normalized.email, 'cliente@exemplo.com')
-  assert.equal(normalized.plan, 'pro')
-  assert.equal(normalized.eventId, 'purchase_approved:sale_1')
-  assert.equal(normalized.ignored, false)
-
-  const agencia = normalizeCakto({
-    event: 'subscription_created',
-    data: { id: 's2', product: { id: 'prod_agencia' }, customer: { email: 'a@b.com' } },
-  })
-  assert.equal(agencia?.plan, 'agencia')
-
-  const criador = normalizeCakto({
-    event: 'purchase_approved',
-    data: { id: 's3', product: { id: 'prod_criador' }, customer: { email: 'a@b.com' } },
-  })
-  assert.equal(criador?.plan, 'criador')
-
-  const ignored = normalizeCakto({
-    event: 'checkout_abandonment',
-    data: { id: 's4', product: { id: 'prod_pro' }, customer: { email: 'a@b.com' } },
-  })
-  assert.equal(ignored?.ignored, true)
 })

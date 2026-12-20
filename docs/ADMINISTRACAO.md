@@ -125,18 +125,36 @@ existe, cria com a cota recebida. Retorna `false` quando a cota acabou (o worker
 período válido (tolerância de 24h) libera os recursos. Cancelada com `cancelAtPeriodEnd` libera
 até o fim do período. Vencida corta todos os recursos do plano pago, exceto se `manualAccess=true`.
 
-### 2.7 `tb_webhookEvents`
+### 2.7 `tb_caktoEvents` e `tb_caktoMappings`
+
+**`tb_caktoEvents`** — log/idempotência do webhook Cakto:
 
 | Campo | Observação |
 | --- | --- |
-| `provider` | provedor do webhook de pagamento |
-| `providerEventId` | id do evento no provedor |
-| `type` | tipo normalizado |
-| `payload` | payload normalizado (sem segredo) |
-| `processedAt` | null = ainda não aplicado; permite retry |
+| `caktoEventId` | uuid público do evento |
+| `providerEventKey` | chave idempotente derivada (única) — `event:orderId`, `event:orderId:current_period` ou hash da allowlist |
+| `event`, `orderId`, `orderStatus`, `email`, `productId`, `productName`, `offerId`, `amount` | campos extraídos do pedido para lista/busca |
+| `planCode` | plano resolvido pelo mapeamento local (ou null) |
+| `status` | `RECEIVED`, `PROCESSED`, `FAILED`, `IGNORED` |
+| `attempts`, `lastError` | tentativas e motivo/erro (`unmapped-product`, `stale-event`, ...) |
+| `payload` | allowlist sanitizada (sem segredo/documento/telefone/endereço/cartão) |
+| `processingAt`, `receivedAt`, `processedAt` | claim atômico (lease 60s) e datas |
 
-Índice único `(provider, providerEventId)`. Reentrega do mesmo evento processado responde
-`{ duplicate: true }`; evento registrado mas não processado é reprocessado.
+`tb_caktoEvents` guarda apenas a allowlist sanitizada, nunca o corpo cru.
+
+**`tb_caktoMappings`** — catálogo local `produto/oferta Cakto → plano`:
+
+| Campo | Observação |
+| --- | --- |
+| `id` | uuid |
+| `externalId` | `product.id` ou `offer.id` da Cakto |
+| `kind` | `product` \| `offer` (default `product`) |
+| `planCode` | `criador`, `pro` ou `agencia` (validado em `tb_plans` ativo e não-`free`) |
+| `label` | rótulo opcional |
+| `active` | bool (default `true`) |
+
+Índice único `(kind, externalId)`. Resolução: `offer` tem prioridade sobre `product`; sem
+mapeamento ativo → `FAILED (unmapped-product)`. Detalhes em [`INTEGRACAO_CAKTO.md`](INTEGRACAO_CAKTO.md).
 
 ### 2.8 Demais coleções do domínio
 
@@ -292,60 +310,63 @@ Com `ADMIN_STRICT=true`, qualquer admin fora de `ADMIN_EMAILS` volta a ser usuá
 O bundle de `/export/all` inclui conta, contas sociais (sem tokens), automações, links curtos,
 cliques, interações, períodos de uso/cota e pedidos. O front gera PDF/CSV/XLSX no navegador.
 
-### Webhook de pagamento
+### Webhook Cakto (pagamento)
 
-`POST /webhooks/payments/:provider`
+`POST /api/v1/payments/webhooks/cakto` (público; corpo CRU com `express.raw`, limiter dedicado de
+1000 req/min, montado em `server.ts` antes do `express.json()`). Contrato completo em
+[`INTEGRACAO_CAKTO.md`](INTEGRACAO_CAKTO.md).
 
-- Autenticação por `x-webhook-secret` (ou `secret` no corpo) comparado em tempo constante.
-- Em produção, sem `PAYMENT_WEBHOOK_SECRET` o endpoint responde 503.
-- Payload normalizado:
+- **Autenticação fail-closed:** HMAC-SHA256 `X-Cakto-Signature: v1=<hex>` sobre
+  `${X-Cakto-Timestamp}.${corpoCru}` (tolerância `CAKTO_WEBHOOK_TOLERANCE_SECONDS`, default 300,
+  faixa 30–900) ou fallback pelo `secret` do corpo (`CAKTO_ALLOW_BODY_SECRET`, default `true`),
+  em tempo constante. Sem `CAKTO_WEBHOOK_SECRET` → `503`; assinatura/timestamp inválidos → `401`.
+  Segredo nunca é logado nem persistido.
+- **Payload:** `{ event, data, secret? }`; `data` objeto ou array (Webhook V2 → 1 evento por
+  pedido). Allowlist sanitizada (sem segredo, documento, telefone, endereço ou cartão) em
+  `tb_caktoEvents`; idempotência por `providerEventKey` derivada (ex.: `event:orderId` ou
+  `event:orderId:current_period`).
+- **Eventos e efeitos:**
 
-```json
-{
-  "eventId": "evt_123",
-  "type": "subscription.activated",
-  "email": "cliente@exemplo.com",
-  "plan": "criador",
-  "status": "active",
-  "currentPeriodStart": "2026-12-08T00:00:00.000Z",
-  "currentPeriodEnd": "2027-01-08T00:00:00.000Z",
-  "externalSubscriptionId": "sub_123"
-}
-```
-
-Tipos:
-
-| Tipo | Efeito |
+| Eventos | Efeito |
 | --- | --- |
-| `subscription.activated`, `subscription.renewed`, `payment.succeeded` | cria/atualiza assinatura, aplica `plan` (normalizado), `manualAccess=false`, `planSource=webhook` |
-| `subscription.canceled` | `status=canceled`, `cancelAtPeriodEnd=true`; mantém o plano até o fim do período |
-| `subscription.expired`, `subscription.revoked`, `payment.refunded`, `payment.chargeback` | revoga para `free`; se `manualAccess=true`, preserva a liberação manual |
+| `purchase_approved`, `subscription_created`, `subscription_renewed`, `subscription_late_recovered` | aplica o plano do mapeamento local; `manualAccess=false`, `planSource=webhook`; cria conta se o comprador não existir |
+| `subscription_paused`, `subscription_canceled` | assinatura `status=canceled`, `cancelAtPeriodEnd=true`; mantém o plano até o fim do período pago |
+| `subscription_late`, `subscription_renewal_refused` | assinatura `status=past_due`; não revoga na hora |
+| `refund`, `chargeback` | revoga para `free` (preserva `manualAccess=true` e nunca altera admin) |
+| `checkout_abandonment`, `initiate_checkout`, `pix_gerado`, `boleto_gerado`, `picpay_gerado`, `purchase_refused`, `purchase_email_failed`, `refund_requested`, `dispute_defense_requested`, `smart_installment_refused` e demais | `IGNORED` (sem efeito no acesso) |
 
-O campo `plan` do webhook pode ser `criador` (ou legado `basic`/`plus`), `pro`, `agencia` ou
-qualquer plano customizado cadastrado em `tb_plans` (exceto `free`, que não é ativado por webhook).
+- **Plano pelo mapeamento local (3 planos pagos):** o plano concedido vem SOMENTE de
+  `tb_caktoMappings` (`offer.id` tem prioridade sobre `product.id`), e apenas `criador`, `pro` e
+  `agencia` (planos pagos ativos) são aceitos; `free` e planos não previstos são recusados. Sem
+  mapeamento ativo → `FAILED (unmapped-product)`, nada é concedido, e o admin cadastra o
+  mapeamento e clica em **Reprocessar**. O plano vem do mapeamento local, nunca de variáveis de
+ambiente por produto.
+- **Compra de quem ainda não tem conta:** a conta é criada com plano pago, `status=active`,
+  `emailVerified=true`, `planSource=webhook`, senha provisória **gerada aleatoriamente**
+  (`generatePassword(14)`, hash bcrypt) e e-mail de credenciais (`sendAccessCredentialsEmail`).
+  O envio não bloqueia o processamento e não desfaz a conta se falhar.
+- **Ordenação e idempotência:** evento mais antigo que `lastEventAt` não sobrescreve o estado
+  (`IGNORED / stale-event`); claim atômico (`processingAt`, lease 60s); reentrega duplicada não
+  reprocessa; "Reprocessar" só vale para `FAILED`/`RECEIVED` e não duplica concessão.
+- **Processamento:** o webhook registra e responde `200 { received, created, duplicates }`; fila
+  FIFO em memória drena em background (sweep no boot e a cada 15 min em servidor fixo; em
+  serverless aguarda até 5s e o admin tem **Processar pendentes** / **Reprocessar**).
 
-#### Compra de quem ainda não tem conta
+#### Admin API Cakto (`/api/v1/payments/cakto`, `authMiddleware + requireAdmin`)
 
-Quando chega um evento de ativação com e-mail que não existe, a conta é criada na hora:
-
-- plano pago já aplicado, `status=active`, `emailVerified=true`, `planSource=webhook`;
-- senha provisória **gerada aleatoriamente** por `generatePassword(14)` (`helpers/password.ts`):
-  14 caracteres com maiúscula, minúscula, dígito e símbolo, usando `crypto.randomInt`; hash
-  bcrypt. Não existe senha fixa;
-- e-mail de credenciais (`sendAccessCredentialsEmail`) com e-mail, senha provisória, botão
-  “Entrar no Comentou” (`APP_URL/login`), aviso para trocar a senha em Configurações e lembrete
-  de que “Esqueci a senha” na tela de login envia link de recuperação de uso único.
-
-O envio não bloqueia a resposta do webhook e não desfaz a conta se falhar — a API registra
-`[webhook] e-mail de credenciais enviado/NÃO entregue` no log para o suporte reenviar ou definir
-a senha pelo admin (`PATCH /users/:userId/password`).
-
-Se o usuário encontrado for `type=admin`, a assinatura é registrada mas o plano/acesso do admin
-não é alterado: admin nunca paga e nunca perde recursos por webhook.
-
-O evento é registrado antes de aplicar. Falha de aplicação deixa `processedAt=null` e uma nova
-entrega do mesmo `eventId` tenta de novo. `GET /webhooks/payments/events` (admin) lista os últimos
-eventos para diagnóstico.
+| Método | Rota | Descrição |
+| --- | --- | --- |
+| GET | `/status` | configuração/contadores sem segredos (`configured`, `webhookUrl`, `toleranceSeconds`, `retentionDays`, `counts`) |
+| POST | `/process` | processa eventos `RECEIVED` pendentes (útil em serverless) |
+| GET | `/events?status=&event=&q=&limit=&offset=&from=&to=` | lista paginada com resumo (sem payload completo) |
+| GET | `/events/:id` | evento completo com payload sanitizado |
+| POST | `/events/:id/retry` | reprocessa `FAILED`/`RECEIVED` (idempotente) |
+| DELETE | `/events/:id` | remove um log de evento |
+| POST | `/events/delete` | exclusão em massa por `ids`, filtros, `olderThanDays` ou `all=true` |
+| GET | `/mappings` | mapeamentos + planos pagos ativos (`criador`, `pro`, `agencia`) |
+| POST | `/mappings` | cria/upsert `{ externalId, kind?, label?, planCode }` |
+| PUT | `/mappings/:id` | edita `{ externalId?, kind?, label?, planCode?, active? }` |
+| DELETE | `/mappings/:id` | remove mapeamento |
 
 ### Webhook da Meta (comentários)
 
@@ -362,7 +383,7 @@ fila FIFO — ver `WEBHOOKS_E_FILA_FIFO.md`.
 | --- | --- | --- |
 | GET | `/queue/stats` | admin: `pending`, `processing`, `failed`, `workerRunning` |
 | POST | `/queue/run` | admin: processa `batches` (1 a 10) lotes agora |
-| POST/GET | `/queue/cron` | cron externo autenticado por `CRON_SECRET` (Bearer) ou `PAYMENT_WEBHOOK_SECRET`; processa até 5 lotes |
+| POST/GET | `/queue/cron` | cron externo autenticado por `CRON_SECRET` (Bearer) ou `PAYMENT_WEBHOOK_SECRET` (segredo alternativo de rotinas agendadas); processa até 5 lotes |
 
 ## 5. Ambiente administrativo (front)
 
@@ -374,7 +395,7 @@ Rota `/gestao` (somente `admin`), com navegação por abas:
 | Pedidos | confirmação de pagamento e status |
 | Usuários | cadastro, edição, ativação/desativação/bloqueio, tipo e plano |
 | Planos | CRUD de planos, ativar/desativar, excluir/arquivar, cota, contas e recursos |
-| Fila e webhooks | estatísticas da fila FIFO, botão “Processar lote agora” e últimos eventos de pagamento |
+| Fila e webhooks | estatísticas da fila FIFO + “Processar lote agora”; webhook Cakto (URL, configurado/sem segredo, tolerância, retenção, contadores, “Atualizar”/“Processar pendentes”); mapeamento produto/oferta → plano pago (Criador/Pro/Agência) com toggle/editar/excluir; eventos Cakto com filtro por status, busca, paginação, Reprocessar (FAILED/RECEIVED), Ver payload, excluir |
 
 Cards de topo: total de usuários, ativos, desativados e planos ativos.
 
@@ -439,9 +460,9 @@ LGPD e não depende do recurso de exportação.
   - aplica a matriz versão 5 quando `PLAN_MATRIX_VERSION` muda.
 - `migrateUserTypes()` converte o antigo `role` em `type` (`admin`/`user`) e remove `role`.
 - `expireOverdueSubscriptions()` roda no boot e a cada 24h em servidor fixo; em serverless, use
-  `POST /plan/expire-cron` (cron) com `PAYMENT_WEBHOOK_SECRET`.
-- `PAYMENT_WEBHOOK_SECRET`, `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN`, `TOKEN_ENCRYPTION_KEY` e
-  `CRON_SECRET` devem ser definidos em produção.
+  `POST /plan/expire-cron` (cron) com `CRON_SECRET` ou `PAYMENT_WEBHOOK_SECRET`.
+- `CAKTO_WEBHOOK_SECRET`, `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN`, `TOKEN_ENCRYPTION_KEY`,
+  `CRON_SECRET` (e `PAYMENT_WEBHOOK_SECRET` se usado em crons) devem ser definidos em produção.
 - O dono (`ADMIN_EMAILS`, padrão `pedroorf@gmail.com`) fica no `pro` com `manualAccess=true`,
   tipo admin e `planSource=admin`.
 
@@ -455,7 +476,8 @@ src/domains/schemas/tb_users.ts             type, status, plan, manualAccess
 src/domains/schemas/tb_plans.ts             resources, monthlyQuota, maxSocialAccounts
 src/domains/schemas/tb_subscriptions.ts     assinaturas
 src/domains/schemas/tb_usagePeriods.ts      consumo mensal de DMs
-src/domains/schemas/tb_webhookEvents.ts     idempotência de pagamento
+src/domains/schemas/tb_caktoEvents.ts       log/idempotência do webhook Cakto (payload sanitizado)
+src/domains/schemas/tb_caktoMappings.ts     mapeamento produto/oferta Cakto → plano pago
 src/middleware/auth.middleware.ts           JWT + type/status no banco
 src/modules/plans/planAccessService.ts      getPlanAccess/requirePlanResource/consumeMonthlyAction
 src/modules/plans/planRouter.ts             /plan/resources, /plan/access, /plan/expire
@@ -465,7 +487,8 @@ src/modules/catalog/catalogController.ts    CRUD de planos e produtos
 src/modules/users/userController.ts         CRUD/type/status/preferências/privacidade
 src/modules/users/userMigration.ts          role → type
 src/modules/export/exportController.ts      exportação completa (bundle JSON)
-src/modules/webhooks/paymentWebhookController.ts  webhook normalizado de pagamento
+src/modules/payments/cakto/                 webhook Cakto + mapeamento local + processador + admin API
+src/modules/webhooks/metaWebhookController.ts  webhook oficial da Meta (comentários → fila FIFO)
 ```
 
 Front:

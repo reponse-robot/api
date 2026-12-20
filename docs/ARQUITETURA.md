@@ -90,13 +90,16 @@ Todas as rotas usam o envelope definido em `helpers/http.ts`:
 ## 4. Ciclo de vida de uma requisição
 
 1. `cors` aplica a lista de origens permitidas (`config/cors.ts`).
-2. `express.json({ limit: '2mb', verify })` guarda `req.rawBody` para a assinatura da Meta.
+2. Antes do parser JSON, o `POST/GET /api/v1/payments/webhooks/cakto` é montado com limiter
+   dedicado e `express.raw({ type: () => true, limit: '256kb' })` (corpo cru para o HMAC Cakto).
+   Depois, `express.json({ limit: '2mb', verify })` guarda `req.rawBody` para a assinatura da Meta.
 3. Middleware de boot (`server.ts`) garante `connectDB()`, `migratePlanCatalog()` e
    `migrateUserTypes()` antes de entrar nas rotas — necessário em serverless.
 4. `router.ts` monta os módulos em `/api/v1`:
    `/auth`, `/users`, `/social-accounts`, `/automations`, `/links`, `/activity`, `/dashboard`,
    `/queue`, `/catalog`, `/orders`, `/plan`, `/export`, `/notifications`,
-   `/webhooks/payments`, `/social-accounts/webhooks/meta` e o redirect público `/r/:slug`.
+   `/payments/cakto` (admin), `/payments/webhooks/cakto` (webhook Cakto, montado em `server.ts`
+   antes do `express.json()`), `/social-accounts/webhooks/meta` e o redirect público `/r/:slug`.
 5. Rotas protegidas passam por `authMiddleware` (JWT + releitura do usuário no banco), depois
    `requirePlanResource(...)` quando aplicável e, nas rotas de gestão, `requireAdmin`.
 6. Controllers devolvem `sendData`/`sendError`.
@@ -110,9 +113,13 @@ Todas as rotas usam o envelope definido em `helpers/http.ts`:
 - Fora de ambiente serverless (detecção por `VERCEL`/`AWS_LAMBDA_FUNCTION_NAME`), executa no boot:
   - `expireOverdueSubscriptions()` e agenda a cada 24h;
   - `clearExpiredEmailVerificationTokens()`;
+  - expurgo dos logs Cakto (`purgeExpiredCaktoEvents` conforme `CAKTO_EVENTS_RETENTION_DAYS`);
+  - `CaktoProcessor.sweep()` no boot e a cada 15 min (retoma eventos `RECEIVED`);
   - `startQueueWorker()` (se `QUEUE_WORKER_ENABLED=true`), encerrando no `SIGINT`/`SIGTERM`.
 - Em serverless o worker não roda: a fila é processada por cron (`/api/v1/queue/cron`, a cada
-  5 minutos no `vercel.json`) ou manualmente pelo admin (`POST /api/v1/queue/run`).
+  5 minutos no `vercel.json`) ou manualmente pelo admin (`POST /api/v1/queue/run`). O webhook
+  Cakto registra e aguarda a fila drenar por até 5s; pendências `RECEIVED` podem ser processadas
+  por `POST /api/v1/payments/cakto/process` ou `POST /api/v1/payments/cakto/events/:id/retry`.
 
 ## 6. Modelo de dados (coleções `tb_*`)
 
@@ -121,7 +128,8 @@ Todas as rotas usam o envelope definido em `helpers/http.ts`:
 | `tb_users` | users/auth | conta, tipo, status, plano, verificação, preferências |
 | `tb_plans` | catalog | catálogo de planos, recursos, cota, limite de contas |
 | `tb_subscriptions` | webhooks/plans | assinaturas de gateways de pagamento |
-| `tb_webhookEvents` | webhooks | idempotência dos webhooks de pagamento |
+| `tb_caktoEvents` | payments/cakto | log/idempotência do webhook Cakto (payload sanitizado) |
+| `tb_caktoMappings` | payments/cakto | mapeamento produto/oferta Cakto → plano pago (`criador`/`pro`/`agencia`) |
 | `tb_products` | catalog | serviços da loja |
 | `tb_orders` | orders | pedidos da loja |
 | `tb_socialAccounts` | socialAccounts | contas conectadas (tokens criptografados) |

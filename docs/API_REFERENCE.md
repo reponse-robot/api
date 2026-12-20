@@ -229,7 +229,7 @@ Campos de plano: `code`, `name`, `tagline`, `priceMonthly`, `monthlyQuota`, `max
 | --- | --- | --- | --- |
 | GET | `/notifications/weekly-summary` | autenticado | prévia do resumo da semana: interações, cliques, cota, automação destaque |
 | POST | `/notifications/weekly-summary` | autenticado | envia o resumo agora para o próprio e-mail |
-| GET/POST | `/notifications/weekly-cron` | `CRON_SECRET` ou `PAYMENT_WEBHOOK_SECRET` | envia o resumo para todos com opt-in (idempotente por semana) |
+| GET/POST | `/notifications/weekly-cron` | `CRON_SECRET` ou `PAYMENT_WEBHOOK_SECRET` (segredo alternativo de rotinas agendadas) | envia o resumo para todos com opt-in (idempotente por semana) |
 
 ## 12. Fila FIFO (`/queue`)
 
@@ -237,18 +237,29 @@ Campos de plano: `code`, `name`, `tagline`, `priceMonthly`, `monthlyQuota`, `max
 | --- | --- | --- | --- |
 | GET | `/queue/stats` | admin | `{ pending, processing, failed, workerRunning }` |
 | POST | `/queue/run` | admin | body `{ batches?: 1..10 }`; recupera travados e processa lotes agora |
-| GET/POST | `/queue/cron` | `CRON_SECRET` (`Authorization: Bearer`) ou `PAYMENT_WEBHOOK_SECRET` (`x-webhook-secret`/`secret` no corpo) | processa até 5 lotes; segredo em query não é aceito |
+| GET/POST | `/queue/cron` | `CRON_SECRET` (`Authorization: Bearer`) ou `PAYMENT_WEBHOOK_SECRET` (`x-webhook-secret`/`secret` no corpo; segredo alternativo de rotinas agendadas) | processa até 5 lotes; segredo em query não é aceito |
 
-## 13. Webhooks
+## 13. Webhooks e Cakto
 
 | Método | Rota | Descrição |
 | --- | --- | --- |
-| GET | `/social-accounts/webhooks/meta` | verificação `hub.mode`, `hub.verify_token`, `hub.challenge` (token em `META_WEBHOOK_VERIFY_TOKEN`, alias `META_VERIFY_TOKEN`). URL pública: `PUBLIC_API_URL` + este caminho; alias legado `/webhooks/meta` |
-| POST | `/social-accounts/webhooks/meta` | recebe eventos da Meta (assinatura `x-hub-signature-256`), enfileira na fila FIFO (mesmo router no alias legado `/webhooks/meta`) |
-| POST | `/webhooks/payments/:provider` | webhook normalizado de pagamento (`x-webhook-secret` ou `secret` no corpo); claim atômico por `processingAt`, duplicata processada → `{ duplicate: true }`, evento mais antigo que o último aplicado é ignorado (`stale: true`) |
-| GET | `/webhooks/payments/events` | admin; últimos eventos de pagamento para diagnóstico |
+| GET | `/social-accounts/webhooks/meta` | verificação `hub.mode`, `hub.verify_token`, `hub.challenge` (token em `META_WEBHOOK_VERIFY_TOKEN`). URL pública: `PUBLIC_API_URL` + este caminho |
+| POST | `/social-accounts/webhooks/meta` | recebe eventos da Meta (assinatura `x-hub-signature-256`), enfileira na fila FIFO |
+| POST | `/payments/webhooks/cakto` | webhook Cakto (público; corpo CRU; HMAC `X-Cakto-Signature`/`X-Cakto-Timestamp` ou fallback `secret` do corpo; sem `CAKTO_WEBHOOK_SECRET` → `503`; registra `tb_caktoEvents` e responde `{ received, created, duplicates }`) |
+| GET | `/payments/webhooks/cakto` | health/diagnóstico público sem segredos (`{ provider, ok, configured, path }`) |
+| GET | `/payments/cakto/status` | admin; configuração/contadores sem segredos (`configured`, `webhookUrl`, `toleranceSeconds`, `retentionDays`, `counts`) |
+| POST | `/payments/cakto/process` | admin; processa eventos `RECEIVED` pendentes (`{ limit? }`) |
+| GET | `/payments/cakto/events?status=&event=&q=&limit=&offset=` | admin; lista paginada sem payload completo + `retentionDays` |
+| GET | `/payments/cakto/events/:id` | admin; evento completo com payload sanitizado |
+| POST | `/payments/cakto/events/:id/retry` | admin; reprocessa `FAILED`/`RECEIVED` (idempotente) |
+| DELETE | `/payments/cakto/events/:id` | admin; remove o log do evento |
+| POST | `/payments/cakto/events/delete` | admin; exclusão em massa (`ids`, filtros, `olderThanDays` ou `all=true`) |
+| GET | `/payments/cakto/mappings` | admin; `{ mappings, plans }` (planos pagos ativos `criador`/`pro`/`agencia`) |
+| POST | `/payments/cakto/mappings` | admin; cria/upsert `{ externalId, kind?, label?, planCode }` |
+| PUT | `/payments/cakto/mappings/:id` | admin; edita `{ externalId?, kind?, label?, planCode?, active? }` |
+| DELETE | `/payments/cakto/mappings/:id` | admin; remove mapeamento |
 
-Detalhes em `WEBHOOKS_E_FILA_FIFO.md`.
+Detalhes em `WEBHOOKS_E_FILA_FIFO.md` e [`INTEGRACAO_CAKTO.md`](INTEGRACAO_CAKTO.md).
 
 ## 14. Códigos de status comuns
 

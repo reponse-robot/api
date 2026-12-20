@@ -12,14 +12,32 @@ function int(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback
 }
 
+function intInRange(value: string | undefined, fallback: number, min: number, max: number): number {
+  if (value === undefined || value.trim() === '') return fallback
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return fallback
+  return Math.min(max, Math.max(min, Math.floor(parsed)))
+}
+
+function nonNegativeInt(value: string | undefined, fallback: number): number {
+  if (value === undefined || value.trim() === '') return fallback
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback
+  return Math.floor(parsed)
+}
+
+// API em 2222 e Vite em 5173 (padrões). Em dev, o gateway same-site opcional
+// (scripts/dev-gateway.mjs) escuta em GATEWAY_PORT (exemplo 3000) e pode ser
+// o alvo do cloudflared, sem alterar a porta real da API.
+const DEFAULT_PORT = 2222
 const SMTP_PORT = int(process.env['SMTP_PORT'], 587)
-const PORT = int(process.env['PORT'], 2222)
-// Padrão do monorepo (../automatize/api): PUBLIC_API_URL é a base pública HTTPS
-// da API (em dev, a URL do túnel/redirecionador). API_PUBLIC_URL é aceito como
-// alias legado.
-const PUBLIC_API_URL = (process.env['PUBLIC_API_URL'] || process.env['API_PUBLIC_URL'] || '').replace(/\/+$/, '')
+const PORT = int(process.env['PORT'], DEFAULT_PORT)
+// Base pública HTTPS da API (em dev, a URL do túnel cloudflared/redirecionador
+// apontando para o gateway local). Sempre sem barra final.
+const PUBLIC_API_URL = (process.env['PUBLIC_API_URL'] || '').replace(/\/+$/, '')
 const META_WEBHOOK_PATH = '/api/v1/social-accounts/webhooks/meta'
 const META_OAUTH_CALLBACK_PATH = '/api/v1/social-accounts/oauth/callback'
+export const CAKTO_WEBHOOK_PATH = '/api/v1/payments/webhooks/cakto'
 
 // Escopos padrão do OAuth da Meta quando não há `META_LOGIN_CONFIG_ID`
 // (Login for Business / Unified Login com config_id tem prioridade).
@@ -31,9 +49,8 @@ const META_OAUTH_SCOPES_DEFAULT =
 // de PUBLIC_API_URL; em desenvolvimento, sem PUBLIC_API_URL, aponta para a API
 // local. Em PRODUCTION nunca cai em localhost: sem URL explícita/PUBLIC_API_URL
 // fica vazio e o OAuth fica indisponível até ser configurado corretamente.
-// META_REDIRECT_URI é aceito como alias legado.
 function defaultMetaRedirectUri(): string {
-  const explicit = (process.env['META_OAUTH_REDIRECT_URI'] || process.env['META_REDIRECT_URI'] || '').trim()
+  const explicit = (process.env['META_OAUTH_REDIRECT_URI'] || '').trim()
   if (explicit) return explicit
   if (PUBLIC_API_URL) return `${PUBLIC_API_URL}${META_OAUTH_CALLBACK_PATH}`
   if ((process.env['ENVIRONMENT'] || 'DEVELOP') === 'PRODUCTION') return ''
@@ -75,7 +92,7 @@ export const env = {
   SHORT_DOMAIN: (
     process.env['SHORT_DOMAIN'] ||
     PUBLIC_API_URL ||
-    `http://localhost:${int(process.env['PORT'], 2222)}`
+    `http://localhost:${PORT}`
   ).replace(/\/$/, ''),
   // Sal usado para gerar o hash do IP nos cliques (nunca guardamos o IP puro).
   CLICK_IP_SALT: process.env['CLICK_IP_SALT'] || process.env['JWT_KEY'] || 'comentou-dev-salt',
@@ -86,9 +103,7 @@ export const env = {
   // Meta (Instagram/Facebook) — webhook oficial e Graph API.
   META_APP_ID: process.env['META_APP_ID'] || '',
   META_APP_SECRET: process.env['META_APP_SECRET'] || '',
-  // Padrão do monorepo: META_WEBHOOK_VERIFY_TOKEN. META_VERIFY_TOKEN é alias legado.
-  META_VERIFY_TOKEN:
-    process.env['META_WEBHOOK_VERIFY_TOKEN'] || process.env['META_VERIFY_TOKEN'] || '',
+  META_WEBHOOK_VERIFY_TOKEN: process.env['META_WEBHOOK_VERIFY_TOKEN'] || '',
   META_GRAPH_VERSION: process.env['META_GRAPH_VERSION'] || 'v21.0',
   META_GRAPH_BASE_URL: (process.env['META_GRAPH_BASE_URL'] || 'https://graph.facebook.com').replace(/\/$/, ''),
   META_GRAPH_ENABLED: bool(process.env['META_GRAPH_ENABLED'], true),
@@ -97,7 +112,7 @@ export const env = {
   // `META_LOGIN_CONFIG_ID` é o config_id do Login for Business; sem ele, o
   // diálogo usa `META_OAUTH_SCOPES` como fallback.
   META_LOGIN_CONFIG_ID: process.env['META_LOGIN_CONFIG_ID'] || '',
-  META_REDIRECT_URI: defaultMetaRedirectUri(),
+  META_OAUTH_REDIRECT_URI: defaultMetaRedirectUri(),
   META_OAUTH_SCOPES: (process.env['META_OAUTH_SCOPES'] || META_OAUTH_SCOPES_DEFAULT).trim(),
   META_OAUTH_STATE_TTL_MS: int(process.env['META_OAUTH_STATE_TTL_MS'], 10 * 60 * 1000),
   // TTL da sessão temporária de seleção de contas (tokens criptografados).
@@ -111,18 +126,29 @@ export const env = {
   QUEUE_LOCK_TIMEOUT_MS: int(process.env['QUEUE_LOCK_TIMEOUT_MS'], 5 * 60 * 1000),
   QUEUE_WORKER_ENABLED: bool(process.env['QUEUE_WORKER_ENABLED'], true),
 
-  // Segredo compartilhado com o gateway de pagamento (header x-webhook-secret
-  // ou campo `secret` no corpo, como a Cakto envia).
-  PAYMENT_WEBHOOK_SECRET:
-    process.env['PAYMENT_WEBHOOK_SECRET'] || process.env['WEBHOOK_CAKTO_PASS'] || '',
+  // Rotinas agendadas (Vercel Cron/scripts): /plan/expire-cron, /queue/cron e
+  // /notifications/weekly-cron. Não é mais usado pelo webhook de pagamento
+  // (o webhook Cakto tem segredo próprio em CAKTO_WEBHOOK_SECRET).
+  PAYMENT_WEBHOOK_SECRET: process.env['PAYMENT_WEBHOOK_SECRET'] || '',
   // Segredo do Vercel Cron (Authorization: Bearer <CRON_SECRET>) para rotinas agendadas.
   CRON_SECRET: process.env['CRON_SECRET'] || '',
 
-  // IDs dos produtos da Cakto que dão direito a cada plano (opcional).
-  CAKTO_PRODUCT_CRIADOR_ID:
-    process.env['CAKTO_PRODUCT_CRIADOR_ID'] || process.env['CAKTO_PRODUCT_BASIC_ID'] || '',
-  CAKTO_PRODUCT_PRO_ID: process.env['CAKTO_PRODUCT_PRO_ID'] || '',
-  CAKTO_PRODUCT_AGENCIA_ID: process.env['CAKTO_PRODUCT_AGENCIA_ID'] || '',
+  // Webhook Cakto (docs/INTEGRACAO_CAKTO.md).
+  // Vários segredos (um por webhook cadastrado no painel) separados por vírgula.
+  CAKTO_WEBHOOK_SECRET: process.env['CAKTO_WEBHOOK_SECRET'] || '',
+  // Aceita o `secret` do corpo como fallback quando não há HMAC (default true).
+  CAKTO_ALLOW_BODY_SECRET: bool(process.env['CAKTO_ALLOW_BODY_SECRET'], true),
+  // Tolerância (segundos) do X-Cakto-Timestamp (anti-replay) — faixa 30..900.
+  CAKTO_WEBHOOK_TOLERANCE_SECONDS: intInRange(
+    process.env['CAKTO_WEBHOOK_TOLERANCE_SECONDS'],
+    300,
+    30,
+    900,
+  ),
+  // URL pública do webhook (diagnóstico/log) — opcional.
+  CAKTO_WEBHOOK_URL: (process.env['CAKTO_WEBHOOK_URL'] || '').replace(/\/+$/, ''),
+  // Retenção dos logs do webhook em dias (default 30; 0 desliga o expurgo).
+  CAKTO_EVENTS_RETENTION_DAYS: nonNegativeInt(process.env['CAKTO_EVENTS_RETENTION_DAYS'], 30),
 
   // E-mails que sempre recebem o tipo admin (lista separada por vírgula).
   // Cadastro público nunca cria admin: a promoção só acontece por esta lista.
