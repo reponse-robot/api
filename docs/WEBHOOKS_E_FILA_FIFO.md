@@ -214,7 +214,8 @@ normalizado para o formato canônico:
 3. Se o usuário for `type=admin`: a assinatura é registrada, mas o plano/acesso não muda.
 4. Se o e-mail não existir em evento de ativação:
    - cria a conta já ativa, verificada, com o plano pago, `planSource=webhook`;
-   - senha provisória `12345678` (`DEFAULT_PURCHASE_PASSWORD`) com hash bcrypt;
+   - senha provisória gerada aleatoriamente por `generatePassword(14)` (`helpers/password.ts`,
+     `crypto.randomInt`, maiúscula/minúscula/dígito/símbolo) com hash bcrypt;
    - envia e-mail de credenciais (sem bloquear a resposta); se o envio falhar, registra log
      para o suporte reenviar ou o admin definir senha (`PATCH /users/:userId/password`).
 5. Falha ao aplicar deixa `processedAt=null`; uma nova entrega do mesmo `eventId` tenta de novo.
@@ -267,4 +268,4 @@ normalizado para o formato canônico:
   gera `SKIPPED_QUOTA`.
 - Token inválido (código Meta 190/102) marca a conta como `needs_reconnect`.
 - Webhook de pagamento: duplicata responde `duplicate: true`, comprador novo é criado com senha
-  `12345678`, admin não é alterado.
+  aleatória forte enviada por e-mail (não existe senha fixa), admin não é alterado.

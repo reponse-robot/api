@@ -171,8 +171,8 @@ export function buildAccessCredentialsEmailHtml(input: {
   return brandedEmailHtml(`
     <p style="margin:0 0 16px">Olá${name ? `, ${name}` : ''}!</p>
     <p style="margin:0 0 16px">
-      Obrigado por assinar o <strong>Comentou ${planLabel}</strong>! Sua conta já está
-      ativa e você pode começar a responder comentários no automático agora.
+      Sua conta no <strong>Comentou ${planLabel}</strong> já está ativa e você pode começar
+      a responder comentários no automático agora.
     </p>
     <p style="margin:0 0 16px">Use os dados abaixo para entrar:</p>
     <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 16px;background:#fbf6fb;border:1px solid #f1dcec;border-radius:10px;width:100%">
@@ -189,6 +189,10 @@ export function buildAccessCredentialsEmailHtml(input: {
     <p style="margin:0 0 16px;color:${BRAND};font-weight:700">
       Por segurança, faça a troca da senha em
       <a href="${settingsUrl}" style="color:${BRAND}">Configurações → Senha</a>.
+    </p>
+    <p style="margin:0 0 16px;color:${MUTED};font-size:13px">
+      Perdeu ou esqueceu esta senha? Na tela de login use “Esqueci a senha” para receber um
+      link de recuperação válido por 1 hora e de uso único.
     </p>
     <p style="margin:0 0 24px">
       <a href="${loginUrl}" style="display:inline-block;background:${BRAND};color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 24px;border-radius:10px">

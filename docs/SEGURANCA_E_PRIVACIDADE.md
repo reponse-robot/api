@@ -30,13 +30,21 @@
 - Confirmação de e-mail: código aleatório de 32 bytes; banco guarda apenas SHA-256 + validade
   de 30 minutos. Código usado/vencido é apagado e não pode ser reutilizado. Reenvio responde de
   forma genérica para não revelar se o e-mail existe.
-- Recuperação de senha: token aleatório com hash SHA-256 e validade de 1 hora. O link
-  (`resetUrl`) só é devolvido em desenvolvimento quando o e-mail não foi entregue; em produção
-  nunca aparece na resposta (falha de SMTP não expõe token).
+- Recuperação de senha: token aleatório de 32 bytes com hash SHA-256 e validade de 1 hora. O
+  consumo é atômico (`findOneAndUpdate` condicionado a hash válido e não expirado) e já apaga
+  `resetTokenHash`/`resetTokenExpires`; o link é de uso único e não pode ser reutilizado nem em
+  requisições concorrentes. Qualquer troca de senha (recuperação, autoatendimento ou admin)
+  também apaga o token pendente. O link (`resetUrl`) só é devolvido em desenvolvimento quando o
+  e-mail não foi entregue; em produção nunca aparece na resposta (falha de SMTP não expõe token).
+  O fluxo fica disponível na tela de login pelo link “Esqueci a senha”.
 - Troca da própria senha (`PUT /users/me/password`) exige `currentPassword` válida (bcrypt);
   a senha do admin em `PATCH /users/:userId/password` é ação de suporte autenticada como admin.
-- Conta criada por compra (webhook) recebe senha provisória `12345678` e e-mail com aviso para
-  trocar em Configurações.
+- Conta criada por compra (webhook) ou pelo painel admin recebe senha provisória **gerada
+  aleatoriamente** (`generatePassword(14)`: maiúscula, minúscula, dígito e símbolo via
+  `crypto.randomInt`), hash bcrypt, e e-mail de credenciais com aviso para trocar em
+  Configurações. O admin pode definir uma senha manual ou pedir geração automática e envio por
+  e-mail; quando o envio falha, a resposta administrativa devolve `generatedPassword` para o
+  admin repassar por canal seguro (nunca é gravada em log).
 
 ## 3. Segredos e comparações
 

@@ -10,10 +10,12 @@ import tb_shortLinks from '../../domains/schemas/tb_shortLinks.ts'
 import tb_linkClicks from '../../domains/schemas/tb_linkClicks.ts'
 import tb_interactionLogs from '../../domains/schemas/tb_interactionLogs.ts'
 import tb_usagePeriods from '../../domains/schemas/tb_usagePeriods.ts'
-import { authUserId, isEmail, sendData, sendError, str } from '../../helpers/http.ts'
+import { authUserId, bool, isEmail, sendData, sendError, str } from '../../helpers/http.ts'
 import { toPublicUser } from '../auth/authService.ts'
 import { normalizePlanCode, planLabel } from '../../constants/planAccess.ts'
-import { notifyAdmin } from '../../helpers/email.ts'
+import { isEmailConfigured, notifyAdmin, sendAccessCredentialsEmail } from '../../helpers/email.ts'
+import { generatePassword } from '../../helpers/password.ts'
+import { env } from '../../config/env.ts'
 import { buildUserDataBundle } from '../export/exportController.ts'
 
 interface UserRecord {
@@ -32,6 +34,39 @@ interface UserRecord {
 
 const USER_STATUSES: Array<'active' | 'inactive' | 'blocked'> = ['active', 'inactive', 'blocked']
 const USER_TYPES = ['user', 'admin']
+
+interface CredentialsEmailResult {
+  /** true quando existe provedor de e-mail configurado (Resend/SMTP). */
+  sent: boolean
+  /** true quando o provedor aceitou a mensagem. */
+  delivered: boolean
+}
+
+/** Envia (best-effort) os dados de acesso definidos pelo admin. */
+async function deliverCredentials(input: {
+  name: string
+  email: string
+  password: string
+  plan: string
+}): Promise<CredentialsEmailResult> {
+  const sent = isEmailConfigured()
+  try {
+    const result = await sendAccessCredentialsEmail(
+      input.email,
+      input.name,
+      input.password,
+      `${env.APP_URL.replace(/\/$/, '')}/login`,
+      planLabel(input.plan),
+    )
+    return { sent, delivered: result.delivered }
+  } catch (error) {
+    console.error(
+      '[admin] falha ao enviar credenciais:',
+      error instanceof Error ? error.message : String(error),
+    )
+    return { sent, delivered: false }
+  }
+}
 
 async function planExists(plan: string): Promise<boolean> {
   if (plan === 'free') return true
@@ -100,7 +135,10 @@ export default class UserController {
     }
 
     const passwordHash = await bcrypt.hash(newPassword, 10)
-    await tb_users.updateOne({ id: userId }, { $set: { passwordHash } })
+    await tb_users.updateOne(
+      { id: userId },
+      { $set: { passwordHash, resetTokenHash: null, resetTokenExpires: null } },
+    )
 
     return sendData(res, { message: 'Senha atualizada com sucesso.' })
   }
@@ -220,7 +258,8 @@ export default class UserController {
   static async create(req: Request, res: Response): Promise<Response> {
     const name = str(req.body['name'])
     const email = str(req.body['email']).toLowerCase()
-    const password = str(req.body['password'])
+    const providedPassword = str(req.body['password'])
+    const sendCredentials = bool(req.body['sendCredentials'], false)
     const plan = normalizePlanCode(str(req.body['plan']))
     const status = USER_STATUSES.includes(str(req.body['status']) as 'active' | 'inactive' | 'blocked')
       ? (str(req.body['status']) as 'active' | 'inactive' | 'blocked')
@@ -229,13 +268,18 @@ export default class UserController {
 
     if (name.length < 2) return sendError(res, 400, 'Informe o nome do usuário.')
     if (!isEmail(email)) return sendError(res, 400, 'Informe um e-mail válido.')
-    if (password.length < 8) return sendError(res, 400, 'A senha deve ter pelo menos 8 caracteres.')
+    if (providedPassword && providedPassword.length < 8) {
+      return sendError(res, 400, 'A senha deve ter pelo menos 8 caracteres.')
+    }
     if (!(await planExists(plan))) return sendError(res, 400, 'Informe um plano válido.')
     if (!USER_TYPES.includes(type)) return sendError(res, 400, 'Tipo inválido.')
 
     const existing = await tb_users.findOne({ email }).lean()
     if (existing) return sendError(res, 409, 'Já existe uma conta com este e-mail.')
 
+    // Sem senha informada pelo admin, gera uma senha forte aleatória.
+    const generated = !providedPassword
+    const password = providedPassword || generatePassword(14)
     const passwordHash = await bcrypt.hash(password, 10)
     const created = await tb_users.create({
       name,
@@ -250,15 +294,26 @@ export default class UserController {
       planUpdatedAt: new Date(),
     })
 
+    const credentialsEmail = sendCredentials
+      ? await deliverCredentials({ name, email, password, plan })
+      : null
+
     notifyAdmin('Novo cadastro (via painel admin)', [
       ['Nome', name],
       ['E-mail', email],
       ['Plano', planLabel(plan)],
       ['Tipo', type],
+      ['Senha', generated ? 'gerada automaticamente' : 'definida pelo admin'],
+      ['Credenciais por e-mail', credentialsEmail?.delivered ? 'enviadas' : 'não enviadas'],
       ['Origem', 'painel admin (create)'],
     ])
 
-    return sendData(res, toAdminUser(created.toObject() as unknown as UserRecord), 201)
+    const response: Record<string, unknown> = {
+      ...toAdminUser(created.toObject() as unknown as UserRecord),
+    }
+    if (generated) response['generatedPassword'] = password
+    if (credentialsEmail) response['credentialsEmail'] = credentialsEmail
+    return sendData(res, response, 201)
   }
 
   static async update(req: Request, res: Response): Promise<Response> {
@@ -267,6 +322,10 @@ export default class UserController {
     if (!found) return sendError(res, 404, 'Usuário não encontrado.')
 
     const patch: Record<string, unknown> = {}
+    const sendCredentials = bool(req.body['sendCredentials'], false)
+    const wantsGenerate = bool(req.body['generatePassword'], false)
+    let generatedPassword: string | null = null
+    let newPassword: string | null = null
 
     if ('name' in req.body) {
       const name = str(req.body['name'])
@@ -282,10 +341,21 @@ export default class UserController {
       patch['email'] = email
     }
 
-    if ('password' in req.body && str(req.body['password'])) {
-      const password = str(req.body['password'])
-      if (password.length < 8) return sendError(res, 400, 'A senha deve ter pelo menos 8 caracteres.')
-      patch['passwordHash'] = await bcrypt.hash(password, 10)
+    const providedPassword = str(req.body['password'])
+    if (providedPassword) {
+      if (providedPassword.length < 8) {
+        return sendError(res, 400, 'A senha deve ter pelo menos 8 caracteres.')
+      }
+      newPassword = providedPassword
+    } else if (wantsGenerate || sendCredentials) {
+      // Gerar senha forte quando o admin pediu geração/envio sem digitar uma.
+      newPassword = generatePassword(14)
+      generatedPassword = newPassword
+    }
+
+    if (newPassword) {
+      patch['passwordHash'] = await bcrypt.hash(newPassword, 10)
+      // Qualquer troca de senha invalida links de recuperação pendentes.
       patch['resetTokenHash'] = null
       patch['resetTokenExpires'] = null
     }
@@ -336,7 +406,23 @@ export default class UserController {
     }
 
     const updated = await tb_users.findOneAndUpdate({ id: userId }, { $set: patch }, { new: true }).lean()
-    return sendData(res, toAdminUser(updated as unknown as UserRecord))
+    if (!updated) return sendError(res, 404, 'Usuário não encontrado.')
+    const updatedUser = updated as unknown as UserRecord
+
+    const credentialsEmail =
+      sendCredentials && newPassword
+        ? await deliverCredentials({
+            name: updatedUser.name,
+            email: updatedUser.email,
+            password: newPassword,
+            plan: String(updatedUser.plan ?? 'free'),
+          })
+        : null
+
+    const response: Record<string, unknown> = { ...toAdminUser(updatedUser) }
+    if (generatedPassword) response['generatedPassword'] = generatedPassword
+    if (credentialsEmail) response['credentialsEmail'] = credentialsEmail
+    return sendData(res, response)
   }
 
   static async setStatus(req: Request, res: Response): Promise<Response> {
@@ -359,20 +445,53 @@ export default class UserController {
 
   static async setPassword(req: Request, res: Response): Promise<Response> {
     const userId = str(req.params['userId'])
-    const password = str(req.body['newPassword'])
+    const providedPassword = str(req.body['newPassword']) || str(req.body['password'])
+    const sendEmail = bool(req.body['sendEmail'], false) || bool(req.body['sendCredentials'], false)
+    const wantsGenerate = bool(req.body['generate'], false) || bool(req.body['generatePassword'], false)
 
-    if (password.length < 8) return sendError(res, 400, 'A nova senha deve ter pelo menos 8 caracteres.')
+    if (providedPassword && providedPassword.length < 8) {
+      return sendError(res, 400, 'A nova senha deve ter pelo menos 8 caracteres.')
+    }
+    if (!providedPassword && !wantsGenerate && !sendEmail) {
+      return sendError(res, 400, 'Informe a nova senha ou peça para gerar uma automaticamente.')
+    }
 
     const found = await tb_users.findOne({ id: userId }).lean()
     if (!found) return sendError(res, 404, 'Usuário não encontrado.')
 
+    const generated = !providedPassword
+    const password = providedPassword || generatePassword(14)
     const passwordHash = await bcrypt.hash(password, 10)
     await tb_users.updateOne(
       { id: userId },
       { $set: { passwordHash, resetTokenHash: null, resetTokenExpires: null } },
     )
 
-    return sendData(res, { message: 'Senha atualizada. Informe a nova senha ao usuário.' })
+    const user = found as unknown as UserRecord
+    const credentialsEmail = sendEmail
+      ? await deliverCredentials({
+          name: user.name,
+          email: user.email,
+          password,
+          plan: String(user.plan ?? 'free'),
+        })
+      : null
+
+    notifyAdmin('Senha redefinida pelo painel admin', [
+      ['Nome', user.name],
+      ['E-mail', user.email],
+      ['Senha', generated ? 'gerada automaticamente' : 'definida pelo admin'],
+      ['Credenciais por e-mail', credentialsEmail?.delivered ? 'enviadas' : 'não enviadas'],
+    ])
+
+    const response: Record<string, unknown> = {
+      message: sendEmail
+        ? 'Senha atualizada e credenciais enviadas quando o e-mail está disponível.'
+        : 'Senha atualizada. Informe a nova senha ao usuário por um canal seguro.',
+    }
+    if (generated) response['generatedPassword'] = password
+    if (credentialsEmail) response['credentialsEmail'] = credentialsEmail
+    return sendData(res, response)
   }
 
   static async setPlan(req: Request, res: Response): Promise<Response> {

@@ -118,12 +118,14 @@ test('e-mails usam a marca Comentou, slogan, rodapé e escapam HTML', async () =
   const credential = buildAccessCredentialsEmailHtml({
     name: 'Ana <b>Lima</b>',
     email: 'ana@exemplo.com',
-    password: '12345678',
+    password: 'K9mP2xQ7!aB4',
     loginUrl: 'https://comentou.app.br/login',
     planLabel: 'Criador',
   })
   assert.match(credential, /ana@exemplo\.com/)
-  assert.match(credential, /12345678/)
+  assert.match(credential, /K9mP2xQ7!aB4/)
+  assert.match(credential, /Esqueci a senha/)
+  assert.match(credential, /uso único/)
   assert.match(credential, /https:\/\/comentou\.app\.br\/login/)
   assert.match(credential, /https:\/\/comentou\.app\.br\/configuracoes/)
   assert.match(credential, /Comentou Criador/)
@@ -156,6 +158,19 @@ test('e-mails usam a marca Comentou, slogan, rodapé e escapam HTML', async () =
   assert.match(weekly, /16%/)
   assert.match(weekly, /120 resposta/)
   assert.ok(!weekly.includes('<script>'))
+})
+
+test('generatePassword gera senhas fortes, aleatórias e com todas as classes', async () => {
+  const { generatePassword } = await import('../src/helpers/password.ts')
+  const first = generatePassword()
+  const second = generatePassword()
+  assert.equal(first.length, 14)
+  assert.notEqual(first, second)
+  assert.match(first, /[A-Z]/)
+  assert.match(first, /[a-z]/)
+  assert.match(first, /[0-9]/)
+  assert.match(first, /[!@#$%&*]/)
+  assert.equal(generatePassword(4).length, 12)
 })
 
 test('adaptador da Cakto mapeia eventos e planos por produto', async () => {

@@ -20,8 +20,12 @@ Autenticação: header `Authorization: Bearer <jwt>`.
 | POST | `/auth/login` | público | retorna `{ token, user }`; 403 `EMAIL_NOT_VERIFIED` (com e-mail), `ACCOUNT_BLOCKED`, `ACCOUNT_INACTIVE` |
 | POST | `/auth/verify-email` | público | body `{ token }`; ativa a conta e retorna sessão |
 | POST | `/auth/resend-verification` | público | body `{ email }`; resposta genérica, não revela existência de conta |
-| POST | `/auth/forgot-password` | público | body `{ email }`; envia link de redefinição (1h). Em dev sem provedor devolve `devToken` |
-| POST | `/auth/reset-password` | público | body `{ token, password }`; redefine a senha |
+| POST | `/auth/forgot-password` | público | body `{ email }`; envia link de redefinição (1h, uso único) para `/redefinir-senha?token=...`; em dev sem provedor devolve `resetUrl` |
+| POST | `/auth/reset-password` | público | body `{ token, password }`; redefine a senha e apaga `resetTokenHash`/`resetTokenExpires` atomicamente (token não pode ser reutilizado) |
+
+O fluxo de recuperação fica disponível na tela de login (`/login` → link “Esqueci a senha” →
+`/esqueci-senha` → `/redefinir-senha`). Qualquer troca de senha (recuperação, autoatendimento ou
+admin) também limpa tokens de recuperação pendentes.
 
 Proteções: senha mínima de 8 caracteres (hash bcrypt), hash SHA-256 de tokens de
 verificação/redefinição, verificação com validade de 30 minutos, reenvio genérico (não revela
@@ -37,7 +41,7 @@ nunca sai na resposta. Contas em `ADMIN_EMAILS` já nascem `type=admin` no plano
 | --- | --- | --- |
 | GET | `/users/me` | perfil do usuário autenticado |
 | PUT | `/users/me` | atualiza `name` |
-| PUT | `/users/me/password` | body `{ currentPassword, newPassword }`; exige a senha atual válida (`400 INVALID_CURRENT_PASSWORD`) |
+| PUT | `/users/me/password` | body `{ currentPassword, newPassword }`; exige a senha atual válida (`400 INVALID_CURRENT_PASSWORD`) e apaga tokens de recuperação pendentes |
 | PUT | `/users/me/preferences` | body `{ weeklyEmailEnabled }` |
 | GET | `/users/me/privacy` | resumo LGPD: `user`, `counts` (`socialAccounts`, `automations`, `shortLinks`, `linkClicks`, `interactions`, `logs`), `stored[]`, `notStored[]` |
 | GET | `/users/me/data` | cópia JSON completa dos dados (não exige `exportData`) |
@@ -48,9 +52,9 @@ nunca sai na resposta. Contas em `ADMIN_EMAILS` já nascem `type=admin` no plano
 | Método | Rota | Descrição |
 | --- | --- | --- |
 | GET | `/users` | lista usuários com status, verificação, plano, tipo, criação |
-| POST | `/users` | cria usuário já verificado/ativo: `{ name, email, password, type, plan, status? }` |
-| PUT | `/users/:userId` | atualiza `name`, `email`, `password?`, `type`, `plan`, `status` |
-| PATCH | `/users/:userId/password` | body `{ password }`; redefine senha (suporte) |
+| POST | `/users` | cria usuário já verificado/ativo: `{ name, email, password?, sendCredentials?, type, plan, status? }`; `password` vazio gera senha forte aleatória; `sendCredentials: true` envia e-mail; retorna `generatedPassword?` e `credentialsEmail?` (`{ sent, delivered }`) |
+| PUT | `/users/:userId` | atualiza `name`, `email`, `password?`, `sendCredentials?`, `generatePassword?`, `type`, `plan`, `status`; com `sendCredentials: true` e senha vazia gera nova senha forte e envia por e-mail; retorna extras `generatedPassword?`/`credentialsEmail?` |
+| PATCH | `/users/:userId/password` | body `{ newPassword?, password?, generate?, sendEmail?, sendCredentials? }`; redefine senha (manual ou gerada aleatoriamente) e, com `sendEmail`/`sendCredentials`, envia credenciais por e-mail; retorna `generatedPassword?`/`credentialsEmail?` |
 | PATCH | `/users/:userId/plan` | body `{ plan }`; aplica plano (`planSource=admin`; `manualAccess = plan !== 'free'`) |
 | PATCH | `/users/:userId/status` | body `{ status }` (`active`, `inactive`, `blocked`) |
 

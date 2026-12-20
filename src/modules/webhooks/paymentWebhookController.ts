@@ -10,6 +10,7 @@ import { normalizePlanCode, planLabel } from '../../constants/planAccess.ts'
 import type { SubscriptionStatus } from '../../domains/schemas/tb_subscriptions.ts'
 import bcrypt from 'bcrypt'
 import { sendAccessCredentialsEmail, notifyAdmin } from '../../helpers/email.ts'
+import { generatePassword } from '../../helpers/password.ts'
 import { isCaktoPayload, normalizeCakto } from './caktoAdapter.ts'
 import { isAdminEmail } from '../users/adminEmails.ts'
 
@@ -22,12 +23,8 @@ function secretMatches(provided: string): boolean {
 
 const ACTIVATION_EVENTS = ['subscription.activated', 'subscription.renewed', 'payment.succeeded']
 
-/**
- * Senha provisória das contas criadas automaticamente por uma compra.
- * O comprador recebe a senha por e-mail e pode (deve) trocá-la depois em
- * Configurações → Alterar senha. Constante única para facilitar a troca.
- */
-const DEFAULT_PURCHASE_PASSWORD = '12345678'
+// A senha provisória das contas criadas por compra é gerada aleatoriamente
+// (helpers/password.ts) e enviada por e-mail; não existe senha fixa.
 const CANCEL_EVENTS = ['subscription.canceled']
 const REVOKE_EVENTS = [
   'subscription.expired',
@@ -219,7 +216,8 @@ async function createUserFromPurchase(input: {
   }
   const plan = normalizePlanCode(input.plan)
   if (plan === 'free') throw new Error('O webhook não pode criar conta no plano free.')
-  const passwordHash = await bcrypt.hash(DEFAULT_PURCHASE_PASSWORD, 10)
+  const provisionalPassword = generatePassword(14)
+  const passwordHash = await bcrypt.hash(provisionalPassword, 10)
   const name = input.name || input.email.split('@')[0] || 'Cliente Comentou'
 
   const created = await tb_users.create({
@@ -243,7 +241,7 @@ async function createUserFromPurchase(input: {
   void sendAccessCredentialsEmail(
     input.email,
     name,
-    DEFAULT_PURCHASE_PASSWORD,
+    provisionalPassword,
     `${env.APP_URL.replace(/\/$/, '')}/login`,
     credentialsPlanLabel,
   )

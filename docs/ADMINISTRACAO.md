@@ -233,9 +233,9 @@ até o fim do período. Vencida corta todos os recursos do plano pago, exceto se
 | Método | Rota | Descrição |
 | --- | --- | --- |
 | GET | `/users` | lista com `status`, `emailVerified`, `plan`, `type`, `createdAt` |
-| POST | `/users` | cria conta (nome, e-mail, senha, tipo, plano, status) já confirmada e ativa |
-| PUT | `/users/:userId` | atualiza nome, e-mail, senha (opcional), tipo, plano e status |
-| PATCH | `/users/:userId/password` | admin: redefine a senha do usuário (suporte/emergência) |
+| POST | `/users` | cria conta já confirmada e ativa; `password` é opcional (vazio = gera senha forte), `sendCredentials` envia e-mail; retorna `generatedPassword?`/`credentialsEmail?` |
+| PUT | `/users/:userId` | atualiza nome, e-mail, senha (opcional; vazia com `sendCredentials` gera nova), tipo, plano e status |
+| PATCH | `/users/:userId/password` | admin: redefine a senha do usuário (senha manual, `generate: true` ou `sendEmail: true` com senha vazia gera/enviar) |
 | PATCH | `/users/:userId/plan` | troca só o plano |
 | PATCH | `/users/:userId/status` | `active`, `inactive` ou `blocked` |
 | GET | `/users/me` | perfil autenticado |
@@ -328,10 +328,12 @@ qualquer plano customizado cadastrado em `tb_plans` (exceto `free`, que não é 
 Quando chega um evento de ativação com e-mail que não existe, a conta é criada na hora:
 
 - plano pago já aplicado, `status=active`, `emailVerified=true`, `planSource=webhook`;
-- senha provisória **`12345678`** (`DEFAULT_PURCHASE_PASSWORD` em
-  `paymentWebhookController.ts`), com hash bcrypt;
+- senha provisória **gerada aleatoriamente** por `generatePassword(14)` (`helpers/password.ts`):
+  14 caracteres com maiúscula, minúscula, dígito e símbolo, usando `crypto.randomInt`; hash
+  bcrypt. Não existe senha fixa;
 - e-mail de credenciais (`sendAccessCredentialsEmail`) com e-mail, senha provisória, botão
-  “Entrar no Comentou” (`APP_URL/login`) e o aviso para trocar a senha em Configurações.
+  “Entrar no Comentou” (`APP_URL/login`), aviso para trocar a senha em Configurações e lembrete
+  de que “Esqueci a senha” na tela de login envia link de recuperação de uso único.
 
 O envio não bloqueia a resposta do webhook e não desfaz a conta se falhar — a API registra
 `[webhook] e-mail de credenciais enviado/NÃO entregue` no log para o suporte reenviar ou definir
@@ -388,9 +390,21 @@ Cards de topo: total de usuários, ativos, desativados e planos ativos.
 
 ### Usuários
 
-- “Novo usuário”: nome, e-mail, senha inicial, **tipo** (`Usuário comum`/`Administrador`), plano e
-  status.
-- Editar: nome, e-mail, senha opcional, tipo, plano e status.
+- “Novo usuário”: nome, e-mail, senha inicial (opcional; vazia = API gera senha forte de 14
+  caracteres), botão **Gerar senha forte**, **tipo** (`Usuário comum`/`Administrador`), plano,
+  status e opção **Enviar credenciais por e-mail** (marcada por padrão).
+- Editar: nome, e-mail, senha opcional (vazia mantém a atual), tipo, plano, status e opção
+  **Enviar credenciais por e-mail**. Se marcada e a senha ficar vazia, a API gera uma nova senha
+  forte, troca a senha e envia as credenciais.
+- A resposta de criação/edição inclui `generatedPassword` quando a API gerou a senha e
+  `credentialsEmail: { sent, delivered }` quando o envio foi pedido; o admin vê a senha gerada
+  no painel somente quando o e-mail não foi entregue (para repassar por canal seguro).
+- **Alterar senha do usuário**: senha manual ou botão **Gerar senha forte**; opção **Enviar a
+  nova senha por e-mail**; se o campo ficar vazio com o envio marcado, a API gera a senha. Toda
+  troca de senha (admin, autoatendimento ou recuperação) apaga o token de recuperação pendente.
+- **Recuperação de senha na tela de login**: link “Esqueci a senha” → `/esqueci-senha` →
+  `/redefinir-senha?token=...`; token de 32 bytes com hash SHA-256 no banco, validade de 1 hora,
+  consumo atômico (uso único) e exclusão do hash assim que a nova senha é definida.
 - O próprio admin não pode remover o próprio tipo de administrador nem se desativar.
 - Admin não paga plano e tem todos os recursos, exceto exportação (que segue o recurso do plano);
   o tipo é o campo `type` do usuário.

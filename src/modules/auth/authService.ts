@@ -314,21 +314,27 @@ export default class AuthService {
   }
 
   static async resetPassword(token: string, password: string): Promise<void> {
-    const found = await tb_users
-      .findOne({
-        resetTokenHash: hashToken(token),
-        resetTokenExpires: { $gt: new Date() },
-      })
-      .lean()
-
-    if (!found) throw new Error('Link de redefinição inválido ou expirado.')
-
-    const user = found as unknown as UserRecord
+    const tokenHash = hashToken(token)
     const passwordHash = await bcrypt.hash(password, 10)
 
-    await tb_users.updateOne(
-      { id: user.id },
-      { $set: { passwordHash, resetTokenHash: null, resetTokenExpires: null } },
-    )
+    // Consome o token de forma atômica: o filtro exige token válido e não
+    // expirado, e a mesma operação já apaga o hash. Assim o link é de uso
+    // único e não pode ser reutilizado nem em requisições concorrentes.
+    const updated = await tb_users
+      .findOneAndUpdate(
+        { resetTokenHash: tokenHash, resetTokenExpires: { $gt: new Date() } },
+        { $set: { passwordHash, resetTokenHash: null, resetTokenExpires: null } },
+        { new: true },
+      )
+      .lean()
+
+    if (!updated) {
+      // Limpa também um token expirado/inválido que ainda esteja pendente.
+      await tb_users.updateOne(
+        { resetTokenHash: tokenHash, resetTokenExpires: { $lte: new Date() } },
+        { $set: { resetTokenHash: null, resetTokenExpires: null } },
+      )
+      throw new Error('Link de redefinição inválido ou expirado.')
+    }
   }
 }
