@@ -4,7 +4,9 @@ import { env } from '../config/env.ts'
 /**
  * State OAuth assinado (proteção CSRF): payload `{ userId, nonce, exp }` em
  * base64url + assinatura HMAC-SHA256 com `JWT_KEY` (ou segredo explícito).
- * O callback público valida a assinatura e a expiração antes de trocar o code.
+ *
+ * O `nonce` também é gravado em cookie HttpOnly no `start` e conferido em
+ * tempo constante no callback (vínculo com o navegador que iniciou o fluxo).
  */
 export interface OAuthStatePayload {
   userId: string
@@ -19,11 +21,38 @@ export interface SignOAuthStateOptions {
   ttlMs?: number
   /** Segredo alternativo (testes); padrão `JWT_KEY` ou fallback de dev. */
   secret?: string
+  /** Nonce explícito (usado pelo `createOAuthState` para casar com o cookie). */
+  nonce?: string
 }
 
 export interface VerifyOAuthStateOptions {
   now?: number
   secret?: string
+}
+
+export interface CreateOAuthStateResult {
+  state: string
+  nonce: string
+  /** `Max-Age` do cookie de nonce, em segundos (mesmo TTL do state). */
+  maxAgeSeconds: number
+}
+
+/** Allowlist de motivos de erro aceitos no redirect `?oauth=error&reason=...`. */
+export const OAUTH_ERROR_REASONS = [
+  'access_denied',
+  'invalid_state',
+  'missing_code',
+  'config',
+  'meta_error',
+  'server_error',
+] as const
+
+export type OAuthErrorReason = (typeof OAUTH_ERROR_REASONS)[number]
+
+/** Normaliza qualquer motivo para a allowlist (desconhecidos viram `meta_error`). */
+export function normalizeOAuthErrorReason(reason: string | null | undefined): OAuthErrorReason {
+  const value = (reason ?? '').trim()
+  return (OAUTH_ERROR_REASONS as readonly string[]).includes(value) ? (value as OAuthErrorReason) : 'meta_error'
 }
 
 const FALLBACK_SECRET = 'comentou-oauth-state-dev-secret'
@@ -36,17 +65,41 @@ function signPayload(payloadB64: string, secret: string): string {
   return crypto.createHmac('sha256', secret).update(payloadB64).digest('base64url')
 }
 
-/** Gera um state assinado para o usuário autenticado (uso único por nonce). */
-export function signOAuthState(userId: string, options: SignOAuthStateOptions = {}): string {
-  const now = options.now ?? Date.now()
-  const ttlMs = options.ttlMs ?? env.META_OAUTH_STATE_TTL_MS
+function buildSignedState(
+  userId: string,
+  now: number,
+  ttlMs: number,
+  nonce: string,
+  secretOverride: string | undefined,
+): string {
   const payload: OAuthStatePayload = {
     userId,
-    nonce: crypto.randomBytes(16).toString('base64url'),
+    nonce,
     exp: now + ttlMs,
   }
   const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
-  return `${payloadB64}.${signPayload(payloadB64, stateSecret(options.secret))}`
+  return `${payloadB64}.${signPayload(payloadB64, stateSecret(secretOverride))}`
+}
+
+/** Gera um state assinado para o usuário autenticado (nonce aleatório se omitido). */
+export function signOAuthState(userId: string, options: SignOAuthStateOptions = {}): string {
+  const now = options.now ?? Date.now()
+  const ttlMs = options.ttlMs ?? env.META_OAUTH_STATE_TTL_MS
+  const nonce = options.nonce?.trim() || crypto.randomBytes(24).toString('base64url')
+  return buildSignedState(userId, now, ttlMs, nonce, options.secret)
+}
+
+/**
+ * Gera state + nonce de uso único + `Max-Age` do cookie. O `start` grava o
+ * nonce no cookie HttpOnly e o callback exige que ele bata com o nonce do
+ * state (sem cookie ou divergente → `invalid_state`, sem trocar o code).
+ */
+export function createOAuthState(userId: string, options: SignOAuthStateOptions = {}): CreateOAuthStateResult {
+  const now = options.now ?? Date.now()
+  const ttlMs = options.ttlMs ?? env.META_OAUTH_STATE_TTL_MS
+  const nonce = options.nonce?.trim() || crypto.randomBytes(32).toString('base64url')
+  const state = buildSignedState(userId, now, ttlMs, nonce, options.secret)
+  return { state, nonce, maxAgeSeconds: Math.max(1, Math.ceil(ttlMs / 1000)) }
 }
 
 /**

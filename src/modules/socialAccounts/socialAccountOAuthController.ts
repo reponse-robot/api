@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express'
-import { env } from '../../config/env.ts'
+import { v4 as uuidv4 } from 'uuid'
+import { env, isProduction } from '../../config/env.ts'
 import tb_oauthSessions, { type IOAuthCandidateStored } from '../../domains/schemas/tb_oauthSessions.ts'
 import tb_socialAccounts, {
   type ISocialAccount,
@@ -7,7 +8,18 @@ import tb_socialAccounts, {
 } from '../../domains/schemas/tb_socialAccounts.ts'
 import { decryptToken, encryptToken } from '../../helpers/crypto.ts'
 import { authUserId, sendData, sendError, str } from '../../helpers/http.ts'
-import { signOAuthState, verifyOAuthState } from '../../helpers/oauthState.ts'
+import {
+  OAUTH_NONCE_COOKIE,
+  clearOAuthNonceCookie,
+  oauthNonceMatches,
+  readCookie,
+  serializeOAuthNonceCookie,
+} from '../../helpers/oauthCookie.ts'
+import {
+  createOAuthState,
+  normalizeOAuthErrorReason,
+  verifyOAuthState,
+} from '../../helpers/oauthState.ts'
 import {
   MetaOAuthError,
   buildOAuthUrl,
@@ -20,9 +32,17 @@ import {
 import { getPlanAccess } from '../plans/planAccessService.ts'
 import {
   checkAccountQuota,
-  upsertOAuthAccount,
+  createOAuthAccount,
+  planOAuthSelection,
+  rollbackOAuthWrites,
+  toRestorableSnapshot,
+  updateOAuthAccount,
+  type AccountQuotaResult,
   type PublicSocialAccount,
+  type RestorableAccountSnapshot,
+  type SaveOAuthAccountInput,
 } from './socialAccountService.ts'
+import { acquireUserLock, type UserLockHandle } from './userLockService.ts'
 
 interface OAuthIncomingQuery {
   code?: unknown
@@ -36,9 +56,12 @@ function frontUrl(query: Record<string, string>): string {
   return `${base}?${new URLSearchParams(query).toString()}`
 }
 
-/** Redireciona para o front com um motivo amigável (nunca detalhes técnicos). */
+/**
+ * Redireciona para o front com um motivo da allowlist (nunca detalhes
+ * técnicos). Qualquer valor fora da allowlist vira `meta_error`.
+ */
 function redirectError(res: Response, reason: string): void {
-  res.redirect(302, frontUrl({ oauth: 'error', reason }))
+  res.redirect(302, frontUrl({ oauth: 'error', reason: normalizeOAuthErrorReason(reason) }))
 }
 
 function logOAuthError(context: string, step: string, error: unknown): void {
@@ -104,7 +127,10 @@ export default class SocialAccountOAuthController {
     })
   }
 
-  /** Autenticado: gera o state assinado e devolve a URL do diálogo da Meta. */
+  /**
+   * Autenticado: gera state assinado + nonce de uso único, grava o nonce em
+   * cookie HttpOnly (vínculo com o navegador) e devolve a URL do diálogo.
+   */
   static async start(req: Request, res: Response): Promise<Response> {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')
@@ -120,7 +146,13 @@ export default class SocialAccountOAuthController {
       )
     }
 
-    const state = signOAuthState(userId)
+    const { state, nonce, maxAgeSeconds } = createOAuthState(userId)
+    res.setHeader(
+      'Set-Cookie',
+      serializeOAuthNonceCookie(nonce, { secure: isProduction, maxAgeSeconds }),
+    )
+    res.setHeader('Cache-Control', 'no-store')
+
     const url = buildOAuthUrl({
       appId: config.appId,
       redirectUri: config.redirectUri,
@@ -135,19 +167,20 @@ export default class SocialAccountOAuthController {
 
   /**
    * Callback público (a Meta redireciona o navegador sem Authorization).
-   * Valida o state (CSRF/expiração), troca o code por token no servidor,
-   * descobre contas e cria a sessão temporária com tokens criptografados.
+   * Exige state válido (HMAC + expiração) E o cookie de nonce do navegador que
+   * iniciou o fluxo (comparação em tempo constante); sem isso redireciona com
+   * erro amigável sem trocar o code. O cookie é sempre apagado (single-use).
    */
   static async callback(req: Request, res: Response): Promise<void> {
+    // Single-use: toda saída do callback (sucesso ou erro) apaga o cookie.
+    res.setHeader('Set-Cookie', clearOAuthNonceCookie({ secure: isProduction }))
+    res.setHeader('Cache-Control', 'no-store')
+
     const query = (req.query ?? {}) as OAuthIncomingQuery
     const state = str(query.state)
     const code = str(query.code)
     const errorParam = str(query.error)
 
-    if (errorParam) {
-      res.redirect(302, frontUrl({ oauth: 'error', reason: errorParam === 'access_denied' ? 'access_denied' : 'meta_error' }))
-      return
-    }
     if (!state) {
       redirectError(res, 'invalid_state')
       return
@@ -155,6 +188,22 @@ export default class SocialAccountOAuthController {
     const verified = verifyOAuthState(state)
     if (!verified) {
       redirectError(res, 'invalid_state')
+      return
+    }
+    // Vínculo com o navegador: o nonce do cookie precisa bater com o do state.
+    const cookieNonce = readCookie(req.headers['cookie'], OAUTH_NONCE_COOKIE)
+    if (!oauthNonceMatches(cookieNonce, verified.nonce)) {
+      redirectError(res, 'invalid_state')
+      return
+    }
+    if (errorParam) {
+      res.redirect(
+        302,
+        frontUrl({
+          oauth: 'error',
+          reason: normalizeOAuthErrorReason(errorParam === 'access_denied' ? 'access_denied' : 'meta_error'),
+        }),
+      )
       return
     }
     if (!code) {
@@ -303,9 +352,18 @@ export default class SocialAccountOAuthController {
   }
 
   /**
-   * Autenticado (dono): conecta/reconecta as contas escolhidas. A sessão é
-   * consumida atomicamente (uso único); se a validação falhar antes de criar
-   * qualquer conta, ela é restaurada para o usuário ajustar a seleção.
+   * Autenticado (dono): conecta/reconecta as contas escolhidas.
+   *
+   * - A sessão é consumida atomicamente (claim) e restaurada em qualquer falha
+   *   antes do sucesso (validação, limite, conflito, rollback ou erro inesperado).
+   * - Tudo é validado/planejado antes de gravar: decrypt dos tokens, conflito
+   *   com conta de outro usuário e limite do plano (admin sem limite).
+   * - Um lock atômico por usuário (`tb_userLocks`) serializa OAuth + criação
+   *   manual, evitando estouro de `maxSocialAccounts` em concorrência.
+   * - Se uma gravação falhar no meio (inclusive 11000 de corrida do índice
+   *   único), as contas criadas nesta requisição são deletadas e as atualizadas
+   *   restauradas dos snapshots; conflito responde 409 e erro inesperado 500,
+   *   nunca criação parcial nem 200 com conflito.
    */
   static async complete(req: Request, res: Response): Promise<Response> {
     const userId = authUserId(req)
@@ -366,96 +424,164 @@ export default class SocialAccountOAuthController {
       const candidate = sessionCandidates.find((item) => item.key === key)
       if (!candidate) {
         await restoreSession()
-        return sendError(res, 400, 'Uma das contas selecionadas não está mais disponível. Reabra a conexão e tente novamente.', {
-          code: 'OAUTH_INVALID_SELECTION',
-        })
+        return sendError(
+          res,
+          400,
+          'Uma das contas selecionadas não está mais disponível. Reabra a conexão e tente novamente.',
+          { code: 'OAUTH_INVALID_SELECTION' },
+        )
       }
       selected.push(candidate)
     }
 
-    const existingAccounts = (await tb_socialAccounts
-      .find({
-        $or: selected.map((candidate) => ({ platform: candidate.platform, externalId: candidate.externalId })),
-      })
-      .lean()) as unknown as ISocialAccount[]
-    const existingByKey = new Map<string, ISocialAccount>()
-    for (const account of existingAccounts) {
-      existingByKey.set(accountKey(account.platform, account.externalId), account)
-    }
+    const connected: PublicSocialAccount[] = []
+    const updated: PublicSocialAccount[] = []
+    let lock: UserLockHandle | null = null
 
-    // Conta já conectada em outro usuário: conflito, nada é criado.
-    for (const candidate of selected) {
-      const existing = existingByKey.get(accountKey(candidate.platform, candidate.externalId))
-      if (existing && existing.userId !== userId) {
+    try {
+      try {
+        lock = await acquireUserLock(userId)
+      } catch (error) {
+        await restoreSession()
+        throw error
+      }
+      if (!lock) {
+        await restoreSession()
+        return sendError(res, 409, 'Outra conexão de conta está em andamento. Tente novamente em instantes.', {
+          code: 'ACCOUNT_OPERATION_IN_PROGRESS',
+        })
+      }
+
+      // Relê as contas já existentes dentro do lock (podem ter mudado na espera).
+      let existingAccounts: ISocialAccount[]
+      try {
+        existingAccounts = (await tb_socialAccounts
+          .find({
+            $or: selected.map((candidate) => ({ platform: candidate.platform, externalId: candidate.externalId })),
+          })
+          .lean()) as unknown as ISocialAccount[]
+      } catch (error) {
+        await restoreSession()
+        throw error
+      }
+
+      const existingByKey = new Map<string, ISocialAccount>()
+      for (const account of existingAccounts) {
+        existingByKey.set(accountKey(account.platform, account.externalId), account)
+      }
+
+      // Planejamento puro: conflito com outro usuário e separação reconexão/nova.
+      const plan = planOAuthSelection({
+        selected: selected.map((candidate) => ({
+          key: candidate.key,
+          platform: candidate.platform,
+          externalId: candidate.externalId,
+        })),
+        existing: existingAccounts,
+        userId,
+      })
+
+      if (plan.conflictKey) {
         await restoreSession()
         return sendError(res, 409, 'Uma das contas selecionadas já está conectada em outra conta do Comentou.', {
           code: 'ACCOUNT_ALREADY_CONNECTED',
         })
       }
-    }
 
-    const access = await getPlanAccess(userId)
-    const isAdmin = req.auth?.type === 'admin' || access.isAdmin
-    const reconnectCount = selected.filter((candidate) =>
-      existingByKey.has(accountKey(candidate.platform, candidate.externalId)),
-    ).length
-    const newCount = selected.length - reconnectCount
-    const quota = await checkAccountQuota({
-      userId,
-      isAdmin,
-      maxAccounts: access.maxSocialAccounts,
-      adding: newCount,
-    })
-    if (!quota.ok) {
-      await restoreSession()
-      const message =
-        quota.available <= 0
-          ? `Seu plano permite ${quota.limit} conta(s) social(is) e você já atingiu o limite. Reconecte contas já conectadas ou faça upgrade.`
-          : `Seu plano permite ${quota.limit} conta(s) social(is). Você pode conectar mais ${quota.available} agora — ajuste a seleção ou faça upgrade.`
-      return sendError(res, 403, message, {
-        code: 'ACCOUNT_LIMIT_REACHED',
-        limit: quota.limit,
-        current: quota.current,
-        available: quota.available,
-      })
-    }
-
-    const connected: PublicSocialAccount[] = []
-    const updated: PublicSocialAccount[] = []
-    const skipped: Array<{ key: string; reason: string }> = []
-
-    for (const candidate of selected) {
-      const existing = existingByKey.get(accountKey(candidate.platform, candidate.externalId)) ?? null
-      const input = {
-        userId,
-        platform: candidate.platform,
-        externalId: candidate.externalId,
-        username: candidate.username,
-        accessToken: decryptToken(candidate.accessTokenEnc),
-        tokenExpiresAt: candidate.tokenExpiresAt ?? null,
-        metadata: candidate.metadata ?? {},
-      }
+      let quota: AccountQuotaResult
       try {
-        const result = await upsertOAuthAccount(input, existing)
-        if (result.action === 'updated') updated.push(result.account)
-        else connected.push(result.account)
+        const access = await getPlanAccess(userId)
+        quota = await checkAccountQuota({
+          userId,
+          isAdmin: req.auth?.type === 'admin' || access.isAdmin,
+          maxAccounts: access.maxSocialAccounts,
+          adding: plan.newKeys.length,
+        })
       } catch (error) {
-        if (!isDuplicateKeyError(error)) throw error
-        // Corrida no índice único (platform, externalId): outra requisição criou antes.
-        const concurrent = (await tb_socialAccounts
-          .findOne({ platform: candidate.platform, externalId: candidate.externalId })
-          .lean()) as unknown as ISocialAccount | null
-        if (concurrent && concurrent.userId === userId) {
-          const retry = await upsertOAuthAccount(input, concurrent)
-          if (retry.action === 'updated') updated.push(retry.account)
-          else connected.push(retry.account)
-        } else {
-          skipped.push({ key: candidate.key, reason: 'conflict' })
-        }
+        await restoreSession()
+        throw error
       }
-    }
+      if (!quota.ok) {
+        await restoreSession()
+        const message =
+          quota.available <= 0
+            ? `Seu plano permite ${quota.limit} conta(s) social(is) e você já atingiu o limite. Reconecte contas já conectadas ou faça upgrade.`
+            : `Seu plano permite ${quota.limit} conta(s) social(is). Você pode conectar mais ${quota.available} agora — ajuste a seleção ou faça upgrade.`
+        return sendError(res, 403, message, {
+          code: 'ACCOUNT_LIMIT_REACHED',
+          limit: quota.limit,
+          current: quota.current,
+          available: quota.available,
+        })
+      }
 
-    return sendData(res, { connected, updated, skipped })
+      // Planeja todas as gravações antes de escrever: decrypt de todos os tokens.
+      type PlannedWrite =
+        | { kind: 'update'; existing: ISocialAccount; input: SaveOAuthAccountInput }
+        | { kind: 'create'; newId: string; input: SaveOAuthAccountInput }
+
+      let planned: PlannedWrite[]
+      try {
+        planned = selected.map((candidate) => {
+          const existing = existingByKey.get(accountKey(candidate.platform, candidate.externalId)) ?? null
+          const input: SaveOAuthAccountInput = {
+            userId,
+            platform: candidate.platform,
+            externalId: candidate.externalId,
+            username: candidate.username,
+            accessToken: decryptToken(candidate.accessTokenEnc),
+            tokenExpiresAt: candidate.tokenExpiresAt ?? null,
+            metadata: candidate.metadata ?? {},
+          }
+          if (existing) return { kind: 'update', existing, input }
+          return { kind: 'create', newId: uuidv4(), input }
+        })
+      } catch (error) {
+        await restoreSession()
+        throw error
+      }
+
+      const createdIds: string[] = []
+      const snapshots: RestorableAccountSnapshot[] = []
+
+      try {
+        for (const operation of planned) {
+          if (operation.kind === 'update') {
+            // Snapshot antes de alterar para permitir rollback completo.
+            snapshots.push(toRestorableSnapshot(operation.existing))
+            const account = await updateOAuthAccount(operation.input, operation.existing.id)
+            updated.push(account)
+          } else {
+            createdIds.push(operation.newId)
+            const account = await createOAuthAccount(operation.input, operation.newId)
+            connected.push(account)
+          }
+        }
+      } catch (error) {
+        await rollbackOAuthWrites({ userId, createdIds, snapshots })
+        await restoreSession()
+        if (isDuplicateKeyError(error)) {
+          return sendError(
+            res,
+            409,
+            'Uma das contas selecionadas acabou de ser conectada em outra conta do Comentou. Tente novamente.',
+            { code: 'ACCOUNT_ALREADY_CONNECTED' },
+          )
+        }
+        console.error('[oauth] complete falhou ao gravar contas; rollback aplicado:', {
+          name: error instanceof Error ? error.name : 'UnknownError',
+          code:
+            typeof error === 'object' && error !== null && 'code' in error
+              ? String((error as { code?: unknown }).code ?? '')
+              : '',
+        })
+        throw error
+      }
+
+      return sendData(res, { connected, updated })
+    } finally {
+      if (lock) await lock.release()
+    }
   }
 
   /** Autenticado (dono): cancela a sessão (fecha o modal sem conectar). */

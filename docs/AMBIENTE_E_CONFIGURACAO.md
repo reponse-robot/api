@@ -40,7 +40,7 @@ das rotas.
 | `META_APP_ID` | — | App ID do app da Meta; **obrigatório para habilitar o OAuth** (sem ele o botão automático fica indisponível e só a conexão manual funciona) |
 | `META_APP_SECRET` | — | App Secret para validar `x-hub-signature-256` e trocar o `code` OAuth no servidor; **obrigatório em produção** (sem ele o webhook responde 503) e para o OAuth |
 | `META_LOGIN_CONFIG_ID` | — | Configuration ID do Facebook Login for Business / Unified Login. Quando definido, o diálogo usa `config_id` e ignora `META_OAUTH_SCOPES`. Sem ele, o OAuth usa os escopos de fallback |
-| `META_REDIRECT_URI` | `API_PUBLIC_URL` + `/api/v1/social-accounts/oauth/callback`, ou `http://localhost:<PORT>/api/v1/social-accounts/oauth/callback` | URL de callback do OAuth; precisa ser **idêntica** à cadastrada no app da Meta. Em produção defina explicitamente (ex.: `https://api.comentou.app.br/api/v1/social-accounts/oauth/callback`) |
+| `META_REDIRECT_URI` | `API_PUBLIC_URL` + `/api/v1/social-accounts/oauth/callback`; em dev, se ausente, `http://localhost:<PORT>/api/v1/social-accounts/oauth/callback`; em `PRODUCTION` fica **vazio** se `META_REDIRECT_URI`/`API_PUBLIC_URL` não existirem | URL de callback do OAuth; precisa ser **idêntica** à cadastrada no app da Meta e **HTTPS em produção** (HTTP só em localhost/127.0.0.1 em dev). Em produção defina explicitamente (ex.: `https://api.comentou.app.br/api/v1/social-accounts/oauth/callback`); sem redirect válido o OAuth fica desabilitado e nunca é gerada URL com localhost |
 | `META_OAUTH_SCOPES` | `pages_show_list,pages_read_engagement,pages_manage_engagement,pages_messaging,instagram_basic,instagram_manage_comments,instagram_manage_messages,business_management` | escopos usados quando não há `META_LOGIN_CONFIG_ID` |
 | `META_OAUTH_STATE_TTL_MS` | `600000` (10 min) | validade do `state` assinado do OAuth (HMAC-SHA256) |
 | `META_OAUTH_SESSION_TTL_MS` | `900000` (15 min) | validade da sessão temporária de seleção de contas (`tb_oauthSessions`, índice TTL) |
@@ -53,9 +53,15 @@ das rotas.
 OAuth oficial da Meta: passo a passo do app (casos de uso, `config_id`, redirect URI, webhook,
 App Review) em [`META_OAUTH.md`](META_OAUTH.md). `GET /api/v1/social-accounts/oauth/status`
 informa `{ enabled, hasConfigId, missing }` sem expor segredos — o OAuth só fica habilitado com
-`META_APP_ID`, `META_APP_SECRET` e `META_REDIRECT_URI` (e `META_LOGIN_CONFIG_ID` ou
-`META_OAUTH_SCOPES`). Sem isso, o front desabilita “Conectar com Instagram/Facebook” e a
-“Conexão manual (avançado)” continua funcionando.
+`META_APP_ID`, `META_APP_SECRET`, `META_REDIRECT_URI`/`API_PUBLIC_URL` formando um redirect
+**HTTPS válido em produção** (HTTP localhost apenas em dev) e `META_LOGIN_CONFIG_ID` ou
+`META_OAUTH_SCOPES`. Sem isso, o front desabilita “Conectar com Instagram/Facebook” e a
+“Conexão manual (avançado)” continua funcionando; `POST /oauth/start` responde `503
+META_OAUTH_NOT_CONFIGURED`. O `start` grava um cookie `HttpOnly` de nonce do state (o front
+usa `credentials: 'include'` e o CORS da API usa `credentials: true` com o callback de origem
+existente) e o callback exige state + cookie. Considere também `JWT_KEY` exclusivo por
+ambiente: ele assina o state. O lock de contas usa a coleção `tb_userLocks` (TTL de 15s, sem
+variável de ambiente).
 
 Gerar chave: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
 
@@ -131,7 +137,8 @@ QUEUE_WORKER_ENABLED=true
 - [ ] `JWT_KEY` forte e exclusivo (também assina o `state` do OAuth)
 - [ ] `TOKEN_ENCRYPTION_KEY` de 32 bytes
 - [ ] `META_APP_ID`, `META_APP_SECRET` e `META_VERIFY_TOKEN`
-- [ ] `META_REDIRECT_URI` explícito (`https://<API>/api/v1/social-accounts/oauth/callback`), idêntico ao app da Meta
+- [ ] `META_REDIRECT_URI` explícito e **HTTPS** (`https://<API>/api/v1/social-accounts/oauth/callback`), idêntico ao app da Meta (sem ele e sem `API_PUBLIC_URL` o OAuth fica desabilitado em produção)
+- [ ] Front e API no mesmo site (ex.: `comentou.app.br` + `api.comentou.app.br`) para o cookie `SameSite=Lax` do OAuth; CORS com `credentials: true` e front com `credentials: 'include'` (já no código)
 - [ ] `META_LOGIN_CONFIG_ID` do Login for Business (ou `META_OAUTH_SCOPES` revisados)
 - [ ] `PAYMENT_WEBHOOK_SECRET` e `CRON_SECRET`
 - [ ] `FRONT_URL=https://comentou.app.br` (nunca localhost)

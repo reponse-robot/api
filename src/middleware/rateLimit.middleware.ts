@@ -31,6 +31,8 @@ export function rateLimit(options: {
   max: number
   /** Campo do corpo usado como chave extra (ex.: `email` no login/recuperação). */
   emailField?: string
+  /** Quando true, também aplica o limite por usuário autenticado (`req.auth.sub`). */
+  userScoped?: boolean
 }) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const now = Date.now()
@@ -41,6 +43,9 @@ export function rateLimit(options: {
       const body = req.body as Record<string, unknown> | undefined
       const email = str(body?.[options.emailField]).toLowerCase()
       if (email) keys.push(`${options.name}:email:${email}`)
+    }
+    if (options.userScoped && req.auth?.sub) {
+      keys.push(`${options.name}:user:${req.auth.sub}`)
     }
 
     for (const key of keys) {

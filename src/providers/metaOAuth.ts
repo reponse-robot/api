@@ -1,4 +1,4 @@
-import { env } from '../config/env.ts'
+import { env, isProduction } from '../config/env.ts'
 
 /**
  * Provider do fluxo OAuth oficial da Meta (Facebook Login for Business com
@@ -57,12 +57,51 @@ export function getMetaOAuthConfig(): MetaOAuthConfig {
   }
 }
 
-/** OAuth só fica disponível com App ID, App Secret e redirect URI configurados. */
-export function getMetaOAuthStatus(config: MetaOAuthConfig = getMetaOAuthConfig()): MetaOAuthStatus {
+/**
+ * Valida o redirect URI do OAuth: sempre HTTPS em produção; em desenvolvimento
+ * aceita HTTP apenas em localhost/127.0.0.1 (nunca gera URL com localhost em
+ * produção). Rejeita URL malformada ou com fragmento.
+ */
+export function isValidOAuthRedirectUri(
+  redirectUri: string,
+  options: { production?: boolean } = {},
+): boolean {
+  const raw = (redirectUri || '').trim()
+  if (!raw) return false
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return false
+  }
+  if (parsed.hash) return false
+  if (parsed.protocol === 'https:') return true
+  const production = options.production ?? isProduction
+  if (production) return false
+  if (parsed.protocol !== 'http:') return false
+  return ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)
+}
+
+export interface GetMetaOAuthStatusOptions {
+  /** Sobrescreve a detecção de produção (testes). */
+  production?: boolean
+}
+
+/**
+ * OAuth só fica disponível com App ID, App Secret e redirect URI válido
+ * (HTTPS em produção; HTTP localhost apenas em desenvolvimento).
+ */
+export function getMetaOAuthStatus(
+  config: MetaOAuthConfig = getMetaOAuthConfig(),
+  options: GetMetaOAuthStatusOptions = {},
+): MetaOAuthStatus {
+  const production = options.production ?? isProduction
   const missing: string[] = []
   if (!config.appId) missing.push('META_APP_ID')
   if (!config.appSecret) missing.push('META_APP_SECRET')
-  if (!config.redirectUri) missing.push('META_REDIRECT_URI')
+  if (!config.redirectUri || !isValidOAuthRedirectUri(config.redirectUri, { production })) {
+    missing.push('META_REDIRECT_URI')
+  }
   if (!config.configId && !config.scopes) missing.push('META_LOGIN_CONFIG_ID/META_OAUTH_SCOPES')
   return { enabled: missing.length === 0, hasConfigId: Boolean(config.configId), missing }
 }

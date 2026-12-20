@@ -9,6 +9,7 @@ import { encryptToken } from '../../helpers/crypto.ts'
 import { getPlanAccess } from '../plans/planAccessService.ts'
 import { checkAccountHealth, type MetaAccountToken } from '../../providers/metaGraph.ts'
 import { checkAccountQuota, toPublicAccount } from './socialAccountService.ts'
+import { acquireUserLock } from './userLockService.ts'
 
 const PLATFORMS: SocialPlatform[] = ['INSTAGRAM', 'FACEBOOK', 'TIKTOK']
 
@@ -65,49 +66,62 @@ export default class SocialAccountController {
       )
     }
 
-    const quota = await checkAccountQuota({
-      userId,
-      isAdmin: req.auth?.type === 'admin',
-      maxAccounts: access.maxSocialAccounts,
-      adding: 1,
-    })
-    if (!quota.ok) {
-      return sendError(
-        res,
-        403,
-        `Seu plano permite ${quota.limit} conta(s) social(is). Faça upgrade para conectar mais.`,
-        { code: 'ACCOUNT_LIMIT_REACHED', limit: quota.limit },
-      )
+    // Lock atômico por usuário: serializa com o complete OAuth para que dois
+    // fluxos concorrentes não estourem `maxSocialAccounts` (check-then-act).
+    const lock = await acquireUserLock(userId)
+    if (!lock) {
+      return sendError(res, 409, 'Outra conexão de conta está em andamento. Tente novamente em instantes.', {
+        code: 'ACCOUNT_OPERATION_IN_PROGRESS',
+      })
     }
 
-    const duplicate = await tb_socialAccounts.findOne({ platform, externalId }).lean()
-    if (duplicate) {
-      return sendError(res, 409, 'Esta conta já está conectada na plataforma.')
+    try {
+      const quota = await checkAccountQuota({
+        userId,
+        isAdmin: req.auth?.type === 'admin',
+        maxAccounts: access.maxSocialAccounts,
+        adding: 1,
+      })
+      if (!quota.ok) {
+        return sendError(
+          res,
+          403,
+          `Seu plano permite ${quota.limit} conta(s) social(is). Faça upgrade para conectar mais.`,
+          { code: 'ACCOUNT_LIMIT_REACHED', limit: quota.limit },
+        )
+      }
+
+      const duplicate = await tb_socialAccounts.findOne({ platform, externalId }).lean()
+      if (duplicate) {
+        return sendError(res, 409, 'Esta conta já está conectada na plataforma.')
+      }
+
+      if (platform === 'TIKTOK') {
+        return sendError(
+          res,
+          400,
+          'A conexão automática com o TikTok ainda não está liberada. Use a integração em modo beta quando anunciada.',
+          { code: 'TIKTOK_BETA' },
+        )
+      }
+
+      const created = await tb_socialAccounts.create({
+        userId,
+        platform,
+        externalId,
+        username,
+        accessTokenEnc: encryptToken(accessToken),
+        refreshTokenEnc: refreshToken ? encryptToken(refreshToken) : null,
+        tokenExpiresAt: tokenExpiresAt ?? null,
+        metadata: metadata ?? {},
+        isActive: true,
+        healthStatus: 'connected',
+      })
+
+      return sendData(res, toPublicAccount(created.toObject() as unknown as ISocialAccount), 201)
+    } finally {
+      await lock.release()
     }
-
-    if (platform === 'TIKTOK') {
-      return sendError(
-        res,
-        400,
-        'A conexão automática com o TikTok ainda não está liberada. Use a integração em modo beta quando anunciada.',
-        { code: 'TIKTOK_BETA' },
-      )
-    }
-
-    const created = await tb_socialAccounts.create({
-      userId,
-      platform,
-      externalId,
-      username,
-      accessTokenEnc: encryptToken(accessToken),
-      refreshTokenEnc: refreshToken ? encryptToken(refreshToken) : null,
-      tokenExpiresAt: tokenExpiresAt ?? null,
-      metadata: metadata ?? {},
-      isActive: true,
-      healthStatus: 'connected',
-    })
-
-    return sendData(res, toPublicAccount(created.toObject() as unknown as ISocialAccount), 201)
   }
 
   static async update(req: Request, res: Response): Promise<Response> {

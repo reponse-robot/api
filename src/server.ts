@@ -28,7 +28,9 @@ app.disable('x-powered-by')
 // Necessário para req.ip (rate limit) refletir o cliente real atrás do proxy
 // da Vercel/reverso. Configurável por TRUST_PROXY (padrão 1 salto).
 app.set('trust proxy', env.TRUST_PROXY)
-app.use(cors({ origin: corsOriginCallback }))
+// `credentials: true` é necessário para o cookie HttpOnly de nonce do OAuth da
+// Meta (POST /social-accounts/oauth/start cross-origin com credentials include).
+app.use(cors({ origin: corsOriginCallback, credentials: true }))
 
 // Guarda o corpo bruto para validar a assinatura x-hub-signature-256 da Meta.
 app.use(

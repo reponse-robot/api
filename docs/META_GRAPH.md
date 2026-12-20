@@ -93,8 +93,9 @@ Review e variáveis) está em [`META_OAUTH.md`](META_OAUTH.md). Resumo:
    Professional e Páginas do Facebook (+ Messenger opcional) e o produto Facebook Login for
    Business.
 2. Configurar a URL de callback `https://<API>/api/v1/social-accounts/oauth/callback`
-   (`META_REDIRECT_URI`) e o Configuration ID (`META_LOGIN_CONFIG_ID`) ou os escopos de fallback
-   (`META_OAUTH_SCOPES`).
+   (`META_REDIRECT_URI`, HTTPS obrigatório em produção — sem redirect válido o OAuth fica
+   indisponível e nunca cai em localhost) e o Configuration ID (`META_LOGIN_CONFIG_ID`) ou os
+   escopos de fallback (`META_OAUTH_SCOPES`).
 3. Copiar App ID e App Secret para `META_APP_ID` e `META_APP_SECRET` (`META_APP_SECRET` também
    valida `x-hub-signature-256`).
 4. Configurar o webhook `https://<API>/api/v1/webhooks/meta` com o mesmo `META_VERIFY_TOKEN` e
@@ -105,18 +106,23 @@ Review e variáveis) está em [`META_OAUTH.md`](META_OAUTH.md). Resumo:
 
 ## 7. Conexão das contas: OAuth oficial e modo manual
 
-- **OAuth oficial (recomendado)**: `POST /social-accounts/oauth/start` → diálogo da Meta →
-  callback público → sessão temporária `tb_oauthSessions` (tokens criptografados, TTL 15 min) →
-  seleção no front → `POST .../oauth/session/:id/complete` cria/reconecta as contas em
-  `tb_socialAccounts` no mesmo formato do modo manual. Detalhes, rotas e segurança em
-  [`META_OAUTH.md`](META_OAUTH.md).
+- **OAuth oficial (recomendado)**: `POST /social-accounts/oauth/start` gera `state` HMAC + nonce
+  em cookie `HttpOnly`/`SameSite=Lax` (vínculo com o navegador; front usa
+  `credentials: 'include'` e a API CORS `credentials: true`) → diálogo da Meta → callback
+  público (exige state **e** cookie de nonce, sempre apaga o cookie, allowlist de motivos de
+  erro) → sessão temporária `tb_oauthSessions` (tokens criptografados, TTL 15 min) → seleção no
+  front → `POST .../oauth/session/:id/complete` (lock atômico por usuário `tb_userLocks`,
+  planejamento completo antes de gravar, rollback + restauração da sessão em qualquer falha;
+  conflito responde `409`, nunca `200` com criação parcial) cria/reconecta as contas em
+  `tb_socialAccounts` no mesmo formato do modo manual. Rate limits: start 20/min; callback,
+  session e complete 60/min. Detalhes, rotas e segurança em [`META_OAUTH.md`](META_OAUTH.md).
 - **Conexão manual (avançado)**: `POST /social-accounts` com `accessToken` colado pelo usuário
-  (criptografado com AES-256-GCM). Continua funcionando mesmo sem `META_APP_ID`/
-  `META_LOGIN_CONFIG_ID` configurados.
-- Sem `META_APP_ID` + `META_APP_SECRET`, o botão de OAuth fica indisponível
-  (`GET /oauth/status` → `enabled: false`, `POST /oauth/start` → `503`) e o aviso na página
-  orienta usar a conexão manual. Sem `META_LOGIN_CONFIG_ID`, o diálogo usa `META_OAUTH_SCOPES`
-  como fallback.
+  (criptografado com AES-256-GCM), sob o mesmo lock por usuário e a mesma regra de limite do
+  OAuth. Continua funcionando mesmo sem `META_APP_ID`/`META_LOGIN_CONFIG_ID` configurados.
+- Sem `META_APP_ID` + `META_APP_SECRET` + redirect válido (HTTPS em produção), o botão de OAuth
+  fica indisponível (`GET /oauth/status` → `enabled: false`, `POST /oauth/start` → `503`) e o
+  aviso na página orienta usar a conexão manual. Sem `META_LOGIN_CONFIG_ID`, o diálogo usa
+  `META_OAUTH_SCOPES` como fallback.
 
 ## 8. Limitações conhecidas
 

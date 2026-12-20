@@ -425,3 +425,192 @@ test('fetchMetaPages pagina apenas em URLs confiáveis do mesmo host', async () 
   assert.equal(evilCalls.length, 1)
   assert.equal(only.length, 1)
 })
+
+test('createOAuthState vincula nonce ao state e calcula Max-Age do cookie', async () => {
+  const { createOAuthState, signOAuthState, verifyOAuthState } = await import('../src/helpers/oauthState.ts')
+  const secret = 'segredo-de-teste'
+  const now = 1_800_000_000_000
+
+  const created = createOAuthState('user-7', { secret, now, ttlMs: 90_000 })
+  assert.equal(created.maxAgeSeconds, 90)
+  assert.ok(created.nonce.length >= 32)
+  const verified = verifyOAuthState(created.state, { secret, now: now + 1_000 })
+  assert.ok(verified)
+  assert.equal(verified.userId, 'user-7')
+  assert.equal(verified.nonce, created.nonce)
+  assert.equal(verified.exp, now + 90_000)
+
+  // Nonce explícito é preservado (usado para casar com o cookie no start).
+  const fixed = signOAuthState('user-7', { secret, now, ttlMs: 30_000, nonce: 'nonce-fixo' })
+  assert.equal(verifyOAuthState(fixed, { secret, now })?.nonce, 'nonce-fixo')
+
+  // Cada chamada gera nonce novo (uso único).
+  const other = createOAuthState('user-7', { secret, now, ttlMs: 90_000 })
+  assert.notEqual(other.nonce, created.nonce)
+  assert.notEqual(other.state, created.state)
+})
+
+test('cookie de nonce: atributos HttpOnly/SameSite=Lax/Path/Max-Age/Secure e limpeza', async () => {
+  const {
+    OAUTH_COOKIE_PATH,
+    OAUTH_NONCE_COOKIE,
+    clearOAuthNonceCookie,
+    oauthNonceMatches,
+    readCookie,
+    serializeOAuthNonceCookie,
+  } = await import('../src/helpers/oauthCookie.ts')
+
+  assert.equal(OAUTH_COOKIE_PATH, '/api/v1/social-accounts/oauth')
+  const dev = serializeOAuthNonceCookie('abc+123/==', { secure: false, maxAgeSeconds: 600 })
+  assert.equal(
+    dev,
+    `${OAUTH_NONCE_COOKIE}=abc%2B123%2F%3D%3D; Path=/api/v1/social-accounts/oauth; Max-Age=600; HttpOnly; SameSite=Lax`,
+  )
+  assert.ok(!dev.includes('Secure'))
+
+  const prod = serializeOAuthNonceCookie('nonce', { secure: true, maxAgeSeconds: 60 })
+  assert.ok(prod.includes('HttpOnly'))
+  assert.ok(prod.includes('SameSite=Lax'))
+  assert.ok(prod.endsWith('; Secure'))
+
+  const clearDev = clearOAuthNonceCookie({ secure: false })
+  assert.match(clearDev, /^comentou_oauth_nonce=;/)
+  assert.ok(clearDev.includes('Path=/api/v1/social-accounts/oauth'))
+  assert.ok(clearDev.includes('Max-Age=0'))
+  assert.ok(clearDev.includes('HttpOnly'))
+  assert.ok(clearDev.includes('SameSite=Lax'))
+  assert.ok(!clearDev.includes('Secure'))
+  assert.ok(clearOAuthNonceCookie({ secure: true }).endsWith('; Secure'))
+
+  // Leitura do header Cookie: múltiplos cookies, valor codificado e '=' interno.
+  assert.equal(readCookie(`a=1; ${OAUTH_NONCE_COOKIE}=abc%2B123; b=2`, OAUTH_NONCE_COOKIE), 'abc+123')
+  assert.equal(readCookie(`${OAUTH_NONCE_COOKIE}=abc=def`, OAUTH_NONCE_COOKIE), 'abc=def')
+  assert.equal(readCookie('outro=1', OAUTH_NONCE_COOKIE), null)
+  assert.equal(readCookie(undefined, OAUTH_NONCE_COOKIE), null)
+  assert.equal(readCookie('', OAUTH_NONCE_COOKIE), null)
+
+  // Comparação em tempo constante: só aceita nonces idênticos e não vazios.
+  assert.equal(oauthNonceMatches('nonce-1', 'nonce-1'), true)
+  assert.equal(oauthNonceMatches('nonce-1', 'nonce-2'), false)
+  assert.equal(oauthNonceMatches('curto', 'nonce-maior'), false)
+  assert.equal(oauthNonceMatches(null, 'nonce-1'), false)
+  assert.equal(oauthNonceMatches('nonce-1', null), false)
+  assert.equal(oauthNonceMatches('', ''), false)
+})
+
+test('normalizeOAuthErrorReason aplica allowlist de motivos', async () => {
+  const { OAUTH_ERROR_REASONS, normalizeOAuthErrorReason } = await import('../src/helpers/oauthState.ts')
+  for (const reason of OAUTH_ERROR_REASONS) {
+    assert.equal(normalizeOAuthErrorReason(reason), reason)
+  }
+  assert.equal(normalizeOAuthErrorReason('access_denied'), 'access_denied')
+  assert.equal(normalizeOAuthErrorReason(' access_denied '), 'access_denied')
+  for (const unknown of ['', 'qualquer-coisa', '<script>', 'error_description=secret', null, undefined]) {
+    assert.equal(normalizeOAuthErrorReason(unknown), 'meta_error')
+  }
+})
+
+test('isValidOAuthRedirectUri e status exigem HTTPS válido em produção', async () => {
+  const { getMetaOAuthStatus, isValidOAuthRedirectUri } = await import('../src/providers/metaOAuth.ts')
+  const base: MetaOAuthConfig = {
+    appId: 'app',
+    appSecret: 'secret',
+    redirectUri: 'https://api.exemplo.com/api/v1/social-accounts/oauth/callback',
+    configId: 'cfg',
+    scopes: '',
+    version: 'v21.0',
+    baseUrl: 'https://graph.facebook.com',
+    dialogBaseUrl: 'https://www.facebook.com',
+  }
+
+  assert.equal(isValidOAuthRedirectUri(base.redirectUri), true)
+  assert.equal(isValidOAuthRedirectUri('http://localhost:2222/api/v1/social-accounts/oauth/callback'), true)
+  assert.equal(isValidOAuthRedirectUri('http://127.0.0.1:2222/cb'), true)
+  assert.equal(isValidOAuthRedirectUri('http://localhost:2222/cb', { production: true }), false)
+  assert.equal(isValidOAuthRedirectUri('http://api.exemplo.com/cb'), false)
+  assert.equal(isValidOAuthRedirectUri('https://api.exemplo.com/cb#frag'), false)
+  assert.equal(isValidOAuthRedirectUri('nao-e-url'), false)
+  assert.equal(isValidOAuthRedirectUri(''), false)
+
+  // Em produção, redirect vazio ou HTTP localhost desabilita o OAuth sem gerar URL localhost.
+  for (const redirectUri of ['', 'http://localhost:2222/cb']) {
+    const status = getMetaOAuthStatus({ ...base, redirectUri }, { production: true })
+    assert.equal(status.enabled, false)
+    assert.deepEqual(status.missing, ['META_REDIRECT_URI'])
+  }
+  // Em desenvolvimento, localhost HTTP é aceito.
+  assert.equal(
+    getMetaOAuthStatus({ ...base, redirectUri: 'http://localhost:2222/cb' }, { production: false }).enabled,
+    true,
+  )
+  assert.equal(getMetaOAuthStatus({ ...base, redirectUri: '' }, { production: false }).enabled, false)
+  assert.equal(getMetaOAuthStatus(base, { production: true }).enabled, true)
+})
+
+test('planOAuthSelection separa reconexão, conta nova e conflito de outro usuário', async () => {
+  const { planOAuthSelection } = await import('../src/modules/socialAccounts/socialAccountService.ts')
+  const selected = [
+    { key: 'FACEBOOK:page-1', platform: 'FACEBOOK' as const, externalId: 'page-1' },
+    { key: 'INSTAGRAM:ig-1', platform: 'INSTAGRAM' as const, externalId: 'ig-1' },
+    { key: 'FACEBOOK:page-2', platform: 'FACEBOOK' as const, externalId: 'page-2' },
+  ]
+  const existing = [
+    { userId: 'user-1', platform: 'FACEBOOK' as const, externalId: 'page-1' },
+    { userId: 'user-2', platform: 'INSTAGRAM' as const, externalId: 'ig-1' },
+  ]
+
+  const withConflict = planOAuthSelection({ selected, existing, userId: 'user-1' })
+  assert.equal(withConflict.conflictKey, 'INSTAGRAM:ig-1')
+  assert.deepEqual(withConflict.reconnectKeys, ['FACEBOOK:page-1'])
+  assert.deepEqual(withConflict.newKeys, ['FACEBOOK:page-2'])
+
+  const ownExisting = existing.filter((account) => account.userId === 'user-1')
+  const ok = planOAuthSelection({ selected, existing: ownExisting, userId: 'user-1' })
+  assert.equal(ok.conflictKey, null)
+  assert.deepEqual(ok.reconnectKeys, ['FACEBOOK:page-1'])
+  assert.deepEqual(ok.newKeys, ['INSTAGRAM:ig-1', 'FACEBOOK:page-2'])
+
+  const empty = planOAuthSelection({ selected: [], existing, userId: 'user-1' })
+  assert.deepEqual(empty, { conflictKey: null, reconnectKeys: [], newKeys: [] })
+})
+
+test('toRestorableSnapshot remove _id/__v e preserva o documento para rollback', async () => {
+  const { toRestorableSnapshot } = await import('../src/modules/socialAccounts/socialAccountService.ts')
+  const doc = {
+    _id: 'mongo-id',
+    __v: 0,
+    id: 'uuid-1',
+    userId: 'user-1',
+    platform: 'INSTAGRAM',
+    externalId: 'ig-1',
+    username: 'loja',
+    accessTokenEnc: 'v1:enc',
+    refreshTokenEnc: null,
+    tokenExpiresAt: null,
+    isActive: true,
+    healthStatus: 'connected',
+    lastCheckedAt: null,
+    lastError: null,
+    lastWebhookAt: null,
+    metadata: { oauth: true },
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    updatedAt: new Date('2026-01-02T00:00:00.000Z'),
+  }
+  const snapshot = toRestorableSnapshot(doc as unknown as Parameters<typeof toRestorableSnapshot>[0])
+  assert.equal(snapshot.id, 'uuid-1')
+  assert.equal(snapshot.userId, 'user-1')
+  assert.equal('_id' in snapshot.document, false)
+  assert.equal('__v' in snapshot.document, false)
+  assert.equal(snapshot.document['id'], 'uuid-1')
+  assert.equal(snapshot.document['accessTokenEnc'], 'v1:enc')
+  assert.deepEqual(snapshot.document['metadata'], { oauth: true })
+  assert.equal(snapshot.document['username'], 'loja')
+})
+
+test('lockExpiresAt calcula prazo do lock com mínimo de 1ms', async () => {
+  const { USER_LOCK_TTL_MS, lockExpiresAt } = await import('../src/modules/socialAccounts/userLockService.ts')
+  assert.equal(USER_LOCK_TTL_MS, 15_000)
+  assert.equal(lockExpiresAt(1_000, 15_000).getTime(), 16_000)
+  assert.equal(lockExpiresAt(1_000, 0).getTime(), 1_001)
+  assert.equal(lockExpiresAt(1_000, -50).getTime(), 1_001)
+})

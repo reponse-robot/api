@@ -57,6 +57,9 @@ export type AccountQuotaResult =
  * Regra única de limite de contas do plano (usada pela criação manual e pelo
  * OAuth). Admin não tem limite; reconexões de contas existentes não consomem
  * vaga porque o chamador informa apenas `adding` = contas novas.
+ *
+ * Deve ser chamada dentro do lock por usuário (`acquireUserLock`) junto com a
+ * gravação para evitar check-then-act em fluxos concorrentes.
  */
 export async function checkAccountQuota(input: AccountQuotaInput): Promise<AccountQuotaResult> {
   const current = await tb_socialAccounts.countDocuments({ userId: input.userId })
@@ -71,7 +74,67 @@ export async function checkAccountQuota(input: AccountQuotaInput): Promise<Accou
   return { ok: true, current, limit, available }
 }
 
-export interface UpsertOAuthAccountInput {
+export interface OAuthSelectionCandidate {
+  key: string
+  platform: ISocialAccount['platform']
+  externalId: string
+}
+
+export interface OAuthSelectionPlan {
+  /** Chave do primeiro candidato que já pertence a outro usuário (null = sem conflito). */
+  conflictKey: string | null
+  reconnectKeys: string[]
+  newKeys: string[]
+}
+
+/**
+ * Planeja a seleção OAuth antes de qualquer gravação: identifica conflito com
+ * conta de outro usuário e separa reconexões (mesmo usuário) de contas novas.
+ * Função pura, testável sem banco.
+ */
+export function planOAuthSelection(input: {
+  selected: OAuthSelectionCandidate[]
+  existing: Array<Pick<ISocialAccount, 'userId' | 'platform' | 'externalId'>>
+  userId: string
+}): OAuthSelectionPlan {
+  const byKey = new Map<string, Pick<ISocialAccount, 'userId' | 'platform' | 'externalId'>>()
+  for (const account of input.existing) {
+    byKey.set(`${account.platform}:${account.externalId}`, account)
+  }
+
+  let conflictKey: string | null = null
+  const reconnectKeys: string[] = []
+  const newKeys: string[] = []
+
+  for (const candidate of input.selected) {
+    const existing = byKey.get(`${candidate.platform}:${candidate.externalId}`)
+    if (existing && existing.userId !== input.userId) {
+      if (conflictKey === null) conflictKey = candidate.key
+      continue
+    }
+    if (existing) reconnectKeys.push(candidate.key)
+    else newKeys.push(candidate.key)
+  }
+
+  return { conflictKey, reconnectKeys, newKeys }
+}
+
+export interface RestorableAccountSnapshot {
+  id: string
+  userId: string
+  /** Documento completo da conta antes da atualização, sem `_id`/`__v`. */
+  document: Record<string, unknown>
+}
+
+/** Snapshot completo (sem `_id`/`__v`) para restaurar conta atualizada em rollback. */
+export function toRestorableSnapshot(account: ISocialAccount): RestorableAccountSnapshot {
+  const document = { ...(account as unknown as Record<string, unknown>) }
+  delete document['_id']
+  delete document['__v']
+  return { id: account.id, userId: account.userId, document }
+}
+
+export interface SaveOAuthAccountInput {
   userId: string
   platform: ISocialAccount['platform']
   externalId: string
@@ -81,51 +144,15 @@ export interface UpsertOAuthAccountInput {
   metadata: Record<string, unknown>
 }
 
-export interface UpsertOAuthAccountResult {
-  action: 'created' | 'updated'
-  account: PublicSocialAccount
-}
-
-/**
- * Cria a conta social a partir do OAuth ou reconecta a conta existente do
- * mesmo usuário (atualiza token criptografado, username, metadados e saúde).
- */
-export async function upsertOAuthAccount(
-  input: UpsertOAuthAccountInput,
-  existing: ISocialAccount | null,
-): Promise<UpsertOAuthAccountResult> {
-  const accessTokenEnc = encryptToken(input.accessToken)
-  const now = new Date()
-
-  if (existing) {
-    const updated = await tb_socialAccounts
-      .findOneAndUpdate(
-        { id: existing.id, userId: input.userId },
-        {
-          $set: {
-            accessTokenEnc,
-            username: input.username,
-            tokenExpiresAt: input.tokenExpiresAt,
-            metadata: input.metadata,
-            healthStatus: 'connected',
-            lastError: null,
-            lastCheckedAt: now,
-          },
-        },
-        { new: true },
-      )
-      .lean()
-    if (updated) {
-      return { action: 'updated', account: toPublicAccount(updated as unknown as ISocialAccount) }
-    }
-  }
-
+/** Cria uma conta social a partir do OAuth com `id` pré-gerado (rollback por id). */
+export async function createOAuthAccount(input: SaveOAuthAccountInput, id: string): Promise<PublicSocialAccount> {
   const created = await tb_socialAccounts.create({
+    id,
     userId: input.userId,
     platform: input.platform,
     externalId: input.externalId,
     username: input.username,
-    accessTokenEnc,
+    accessTokenEnc: encryptToken(input.accessToken),
     refreshTokenEnc: null,
     tokenExpiresAt: input.tokenExpiresAt,
     metadata: input.metadata,
@@ -133,5 +160,73 @@ export async function upsertOAuthAccount(
     healthStatus: 'connected',
     lastError: null,
   })
-  return { action: 'created', account: toPublicAccount(created.toObject() as unknown as ISocialAccount) }
+  return toPublicAccount(created.toObject() as unknown as ISocialAccount)
+}
+
+/** Reconecta a conta existente do próprio usuário (token, username, metadados e saúde). */
+export async function updateOAuthAccount(
+  input: SaveOAuthAccountInput,
+  existingId: string,
+): Promise<PublicSocialAccount> {
+  const now = new Date()
+  const updated = await tb_socialAccounts
+    .findOneAndUpdate(
+      { id: existingId, userId: input.userId },
+      {
+        $set: {
+          accessTokenEnc: encryptToken(input.accessToken),
+          username: input.username,
+          tokenExpiresAt: input.tokenExpiresAt,
+          metadata: input.metadata,
+          healthStatus: 'connected',
+          lastError: null,
+          lastCheckedAt: now,
+        },
+      },
+      { new: true },
+    )
+    .lean()
+  if (!updated) throw new Error('Conta social não encontrada para reconexão.')
+  return toPublicAccount(updated as unknown as ISocialAccount)
+}
+
+export interface RollbackOAuthWritesInput {
+  userId: string
+  /** IDs criados nesta requisição (serão deletados). */
+  createdIds: string[]
+  /** Snapshots das contas atualizadas nesta requisição (serão restaurados). */
+  snapshots: RestorableAccountSnapshot[]
+}
+
+function logRollbackError(operation: string, error: unknown): void {
+  const name = error instanceof Error ? error.name : 'UnknownError'
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : ''
+  console.error(`[oauth] rollback falhou (${operation}):`, { name, code })
+}
+
+/**
+ * Desfaz gravações parciais do `complete` OAuth: apaga as contas criadas
+ * nesta requisição e restaura os snapshots das contas atualizadas (ordem
+ * inversa). Nunca lança: cada passo é protegido e logado sem dados sensíveis.
+ */
+export async function rollbackOAuthWrites(input: RollbackOAuthWritesInput): Promise<void> {
+  if (input.createdIds.length > 0) {
+    try {
+      await tb_socialAccounts.deleteMany({ userId: input.userId, id: { $in: input.createdIds } })
+    } catch (error) {
+      logRollbackError('delete', error)
+    }
+  }
+  for (const snapshot of [...input.snapshots].reverse()) {
+    try {
+      await tb_socialAccounts.replaceOne({ id: snapshot.id, userId: snapshot.userId }, snapshot.document, {
+        timestamps: false,
+      })
+    } catch (error) {
+      logRollbackError('replace', error)
+    }
+  }
 }

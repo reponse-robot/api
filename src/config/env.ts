@@ -23,9 +23,14 @@ const META_OAUTH_SCOPES_DEFAULT =
 
 // Redirect URI do OAuth: prefira definir META_REDIRECT_URI explicitamente (o
 // valor precisa ser idêntico ao cadastrado no app da Meta). Sem ela, deriva de
-// API_PUBLIC_URL ou aponta para a API local em desenvolvimento.
+// API_PUBLIC_URL ou aponta para a API local em desenvolvimento. Em PRODUCTION
+// nunca cai em localhost: sem URL explícita/API_PUBLIC_URL fica vazio e o
+// OAuth fica indisponível até ser configurado corretamente.
 function defaultMetaRedirectUri(): string {
+  const explicit = (process.env['META_REDIRECT_URI'] || '').trim()
+  if (explicit) return explicit
   if (API_PUBLIC_URL) return `${API_PUBLIC_URL}/api/v1/social-accounts/oauth/callback`
+  if ((process.env['ENVIRONMENT'] || 'DEVELOP') === 'PRODUCTION') return ''
   return `http://localhost:${PORT}/api/v1/social-accounts/oauth/callback`
 }
 
@@ -78,7 +83,7 @@ export const env = {
   // `META_LOGIN_CONFIG_ID` é o config_id do Login for Business; sem ele, o
   // diálogo usa `META_OAUTH_SCOPES` como fallback.
   META_LOGIN_CONFIG_ID: process.env['META_LOGIN_CONFIG_ID'] || '',
-  META_REDIRECT_URI: (process.env['META_REDIRECT_URI'] || defaultMetaRedirectUri()).trim(),
+  META_REDIRECT_URI: defaultMetaRedirectUri(),
   META_OAUTH_SCOPES: (process.env['META_OAUTH_SCOPES'] || META_OAUTH_SCOPES_DEFAULT).trim(),
   META_OAUTH_STATE_TTL_MS: int(process.env['META_OAUTH_STATE_TTL_MS'], 10 * 60 * 1000),
   // TTL da sessão temporária de seleção de contas (tokens criptografados).

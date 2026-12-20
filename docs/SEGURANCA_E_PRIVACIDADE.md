@@ -66,13 +66,23 @@
   `refreshTokenEnc`) ou logs.
 - Erros de token da Meta (190/102) marcam a conta como `needs_reconnect`, sem expor o token.
 - **OAuth da Meta**: `state` assinado com HMAC-SHA256 (`{ userId, nonce, exp }`, comparação em
-  tempo constante e TTL `META_OAUTH_STATE_TTL_MS`) impede CSRF; o callback público só lê
-  `code`/`state`/`error` e redireciona com motivo amigável. Tokens OAuth são trocados no
+  tempo constante e TTL `META_OAUTH_STATE_TTL_MS`) impede CSRF, e o `nonce` aleatório de uso
+  único é gravado em cookie `comentou_oauth_nonce` (`HttpOnly`, `SameSite=Lax`,
+  `Path=/api/v1/social-accounts/oauth`, `Max-Age` = TTL do state, `Secure` em produção) para
+  vincular o fluxo ao navegador que o iniciou. O callback público exige o cookie e compara o
+  nonce em tempo constante (sem cookie/divergente → `invalid_state` sem trocar o `code`), apaga
+  o cookie em toda saída (sucesso ou erro) e só lê `code`/`state`/`error`, redirecionando com
+  motivo de uma allowlist (`access_denied`, `invalid_state`, `missing_code`, `config`,
+  `meta_error`, `server_error`). O front envia `credentials: 'include'` e o CORS usa
+  `credentials: true` com o callback de origem já existente. Tokens OAuth são trocados no
   servidor, nunca trafegam pelo navegador nem são logados; a sessão temporária
   `tb_oauthSessions` guarda tokens criptografados (AES-256-GCM), tem TTL curto com índice TTL e
-  é de uso único (claim atômico no `complete`), restrita ao dono. Limite de contas, conflito
-  entre usuários e duplicidade são revalidados no servidor. Detalhes em
-  [`META_OAUTH.md`](META_OAUTH.md).
+  é de uso único (claim atômico no `complete`), restrita ao dono. `complete` e a criação manual
+  usam lock atômico por usuário (`tb_userLocks`, TTL 15s, token de posse) ao redor de limite +
+  gravação; o `complete` valida/planeja tudo antes de gravar (inclusive decrypt dos tokens),
+  tira snapshots e faz rollback + restauração da sessão em qualquer falha (conflito/duplicidade
+  → `409`, erro inesperado → `500`), sem criação parcial. Rate limits: start 20/min; callback,
+  session e complete 60/min (IP e usuário). Detalhes em [`META_OAUTH.md`](META_OAUTH.md).
 
 ## 5. Privacidade e LGPD
 

@@ -52,8 +52,12 @@ disponível como opção secundária **“Conexão manual (avançado)”**.
      (ex.: `https://api.comentou.app.br/api/v1/social-accounts/oauth/callback`);
    - Desenvolvimento: `http://localhost:2222/api/v1/social-accounts/oauth/callback`.
    O valor precisa ser **idêntico** ao `META_REDIRECT_URI` da API (sem barra final, mesmo
-   protocolo/host/porta). Se `META_REDIRECT_URI` não for definido, a API usa
-   `API_PUBLIC_URL + /api/v1/social-accounts/oauth/callback` ou o default local.
+   protocolo/host/porta) e ser **HTTPS em produção** (HTTP só é aceito em
+   `localhost`/`127.0.0.1` em desenvolvimento). Se `META_REDIRECT_URI` não for definido, a API
+   usa `API_PUBLIC_URL + /api/v1/social-accounts/oauth/callback`; em `PRODUCTION`, sem
+   `META_REDIRECT_URI` e sem `API_PUBLIC_URL`, o redirect fica **vazio** e o OAuth fica
+   **indisponível** (`enabled: false` / `503 META_OAUTH_NOT_CONFIGURED`) — nunca cai em
+   `localhost`.
 5. **App Secret**: copiar *Configurações → Básico → Chave secreta do app* para `META_APP_SECRET`
    (o mesmo segredo valida `x-hub-signature-256` do webhook).
 6. **Webhook** (independente do OAuth, mas necessário para o produto funcionar): cadastrar
@@ -79,7 +83,7 @@ disponível como opção secundária **“Conexão manual (avançado)”**.
 | `META_APP_ID` | — | App ID do app da Meta. Obrigatório para habilitar o OAuth |
 | `META_APP_SECRET` | — | App Secret: valida webhook e troca o `code` no servidor. Obrigatório para o OAuth |
 | `META_LOGIN_CONFIG_ID` | — | Config ID do Login for Business / Unified Login. Quando presente, o diálogo usa `config_id` e não envia `scope` |
-| `META_REDIRECT_URI` | `API_PUBLIC_URL` + `/api/v1/social-accounts/oauth/callback`, ou `http://localhost:<PORT>/api/v1/social-accounts/oauth/callback` | Callback do OAuth; deve ser idêntico ao cadastrado na Meta. Em produção defina explicitamente |
+| `META_REDIRECT_URI` | `API_PUBLIC_URL` + `/api/v1/social-accounts/oauth/callback`; em dev, se ausente, `http://localhost:<PORT>/api/v1/social-accounts/oauth/callback`; em `PRODUCTION` fica **vazio** se `META_REDIRECT_URI`/`API_PUBLIC_URL` não existirem | Callback do OAuth; deve ser idêntico ao cadastrado na Meta e **HTTPS em produção** (HTTP só em localhost/127.0.0.1 em dev). Redirect ausente/inválido desabilita o OAuth (`enabled: false`, `503` no start) — nunca gera URL com localhost em produção |
 | `META_OAUTH_SCOPES` | `pages_show_list,pages_read_engagement,pages_manage_engagement,pages_messaging,instagram_basic,instagram_manage_comments,instagram_manage_messages,business_management` | Escopos de fallback quando `META_LOGIN_CONFIG_ID` está vazio |
 | `META_OAUTH_STATE_TTL_MS` | `600000` (10 min) | Validade do `state` assinado (CSRF) |
 | `META_OAUTH_SESSION_TTL_MS` | `900000` (15 min) | Validade da sessão temporária de seleção de contas (`tb_oauthSessions`) |
@@ -89,44 +93,67 @@ disponível como opção secundária **“Conexão manual (avançado)”**.
 
 `GET /api/v1/social-accounts/oauth/status` (autenticado) devolve
 `{ enabled, hasConfigId, missing }` sem valores de segredo — o front usa `enabled` para
-habilitar/desabilitar o botão principal.
+habilitar/desabilitar o botão principal. `enabled` só é `true` com `META_APP_ID`,
+`META_APP_SECRET`, redirect URI válido (HTTPS em produção; HTTP localhost só em dev) e
+`META_LOGIN_CONFIG_ID` ou `META_OAUTH_SCOPES`.
 
 ## 3. Fluxo ponta a ponta
 
 ```
 Front (/contas)                  API Comentou                          Meta
    │ POST /oauth/start ──────────▶ gera state HMAC { userId, nonce, exp }
-   │◀──────────── { url } ──────── monta dialog/oauth (config_id ou scope)
+   │ (credentials: include)       │ grava cookie HttpOnly SameSite=Lax com o nonce
+   │◀──── { url } + Set-Cookie ─── monta dialog/oauth (config_id ou scope)
    │ window.location.href = url ───────────────────────────────────────▶ login/autorização
    │                                                                      │
-   │◀─ 302 /contas?oauth=error&reason=... (cancelou/erro) ◀── callback ◀─┘
+   │◀─ 302 /contas?oauth=... ◀──── callback (top-level GET envia o cookie Lax) ◀─┘
    │
    │ GET /oauth/callback?code&state (público)
+   │                               │ apaga o cookie de nonce (single-use, sempre)
    │                               │ valida state (HMAC + expiração)
-   │                               │ troca code → token curto (§ no servidor)
+   │                               │ exige cookie e compara nonce em tempo constante
+   │                               │ troca code → token curto (no servidor)
    │                               │ fb_exchange_token → token longo (~60 dias)
    │                               │ GET /me/accounts (Páginas + IG vinculado)
    │                               │ GET /me/instagram_accounts (fallback tolerante)
    │                               │ grava tb_oauthSessions (TTL 15 min, tokens cifrados)
-   │◀─ 302 /contas?oauth=<sessionId> (ou ?oauth=empty)
+   │◀─ 302 /contas?oauth=<sessionId> (ou ?oauth=empty / ?oauth=error&reason=...)
    │
    │ GET /oauth/session/:id ──────▶ candidatos SEM tokens + limite/vagas
-   │ POST /oauth/session/:id/complete { keys } ─▶ valida dono/limite/conflito
+   │ POST /oauth/session/:id/complete { keys } ─▶ valida dono/plano
+   │                               │ lock por usuário (tb_userLocks) + revalida conflito/limite
    │                               │ cria/reconecta tb_socialAccounts (token cifrado)
-   │◀─ { connected, updated, skipped } (contas públicas, sem tokens)
+   │                               │ rollback + restaura sessão em qualquer falha (409/500)
+   │◀─ { connected, updated } (contas públicas, sem tokens)
    │ invalida ['social-accounts'], ['dashboard'], ['plan'] e limpa a query
 ```
 
-- O `state` é assinado com `signOAuthState(userId)` (`helpers/oauthState.ts`): payload
+- O `state` é assinado com `createOAuthState(userId)` (`helpers/oauthState.ts`): payload
   `{ userId, nonce, exp }` em base64url + HMAC-SHA256 com `JWT_KEY` (fallback de dev quando
   vazio; em produção `JWT_KEY` é obrigatório), comparação em tempo constante e expiração.
+  O `nonce` é aleatório (32 bytes, uso único) e também fica em cookie
+  `comentou_oauth_nonce` (`helpers/oauthCookie.ts`) com `HttpOnly`, `SameSite=Lax`,
+  `Path=/api/v1/social-accounts/oauth`, `Max-Age` igual ao TTL do state e `Secure` em produção
+  (em dev HTTP não leva `Secure`).
+- O callback exige que o cookie exista e bata em tempo constante com o nonce do state; sem
+  cookie ou com nonce divergente → `302` `?oauth=error&reason=invalid_state` **sem trocar o
+  code**. O cookie é apagado (`Max-Age=0` + `Expires` no passado) em **toda** saída do callback
+  (sucesso ou erro), garantindo uso único.
+- O front chama `POST /oauth/start` com `credentials: 'include'` (`FRONT/src/lib/api.ts`) e a
+  API responde CORS com `credentials: true` e origem refletida pelo callback existente
+  (`src/server.ts`/`src/config/cors.ts`). O callback é navegação top-level GET da Meta, então o
+  cookie `SameSite=Lax` é enviado. Front e API devem ser **same-site** (ex.: `comentou.app.br`
+  e `api.comentou.app.br`, ou `localhost:5173`/`localhost:2222` em dev); se ficarem em sites
+  diferentes, o navegador pode bloquear o cookie `Lax` no `start` cross-site.
 - O callback é **público** porque a Meta redireciona o navegador sem header `Authorization`.
-  A confiança vem do `state` assinado (identifica o usuário) e da troca do `code` no servidor.
-- Se o usuário negar (`error=access_denied`), o state for inválido/expirado, faltar `code`, o
-  OAuth não estiver configurado ou a Meta falhar, a API responde `302` para
-  `${APP_URL}/contas?oauth=error&reason=<motivo amigável>` — nunca detalhes técnicos.
-  Motivos: `access_denied`, `invalid_state`, `missing_code`, `config`, `meta_error`,
-  `server_error`.
+  A confiança vem do `state` assinado (identifica o usuário), do cookie de nonce (vínculo com o
+  navegador) e da troca do `code` no servidor.
+- Se o usuário negar (`error=access_denied`), o state/cookie for inválido/expirado, faltar
+  `code`, o OAuth não estiver configurado ou a Meta falhar, a API responde `302` para
+  `${APP_URL}/contas?oauth=error&reason=<motivo amigável>` — nunca detalhes técnicos. Os
+  motivos passam por uma allowlist (`normalizeOAuthErrorReason`): `access_denied`,
+  `invalid_state`, `missing_code`, `config`, `meta_error`, `server_error` (qualquer outro valor
+  vira `meta_error`).
 - Se a autorização não retornar nenhuma conta utilizável → `302` para
   `${APP_URL}/contas?oauth=empty`.
 - Sucesso → `302` para `${APP_URL}/contas?oauth=<sessionId>`; o front abre o modal de seleção.
@@ -175,9 +202,30 @@ Front (/contas)                  API Comentou                          Meta
 - Tokens dos candidatos são criptografados já na criação da sessão com `encryptToken`; nunca
   são persistidos em texto puro nem devolvidos ao front.
 - A sessão é de **uso único**: `complete` faz claim atômico com `findOneAndDelete` filtrando
-  dono e `expiresAt > agora`; `DELETE` também remove. Se a validação do `complete` falhar antes
-  de criar qualquer conta (chave inválida, conflito, limite), a sessão é restaurada para o
-  usuário ajustar a seleção sem refazer o login na Meta.
+  dono e `expiresAt > agora`; `DELETE` também remove. Se qualquer falha acontecer no `complete`
+  (chave inválida, conflito, limite, lock ocupado, rollback por erro de gravação ou erro
+  inesperado), a sessão é **restaurada** com os mesmos candidatos/tokens criptografados/
+  `expiresAt` para o usuário tentar novamente ou ajustar a seleção sem refazer o login na Meta.
+
+### `tb_userLocks` — lock atômico por usuário
+
+| Campo | Tipo | Observação |
+| --- | --- | --- |
+| `_id` | string | `userId` (um lock por usuário) |
+| `token` | string | aleatório por aquisição; só quem tem o token libera (`deleteOne({ _id, token })`) |
+| `expiresAt` | Date | TTL curto de 15s (`USER_LOCK_TTL_MS`) com índice TTL (`expireAfterSeconds: 0`) |
+
+- Aquisição: insert atômico de `{ _id: userId, token, expiresAt }`; se já existir (E11000),
+  tenta assumir somente quando `expiresAt <= agora` via `findOneAndUpdate` condicional; se
+  continuar ocupado após retries curtos (4 tentativas × 120ms) retorna `null` → `409
+  ACCOUNT_OPERATION_IN_PROGRESS` amigável.
+- Uso: `complete` OAuth (da releitura das contas + `checkAccountQuota` até o fim das gravações)
+  e `POST /social-accounts` (criação manual: quota + duplicidade + create). Isso elimina o
+  check-then-act que permitiria OAuth + manual (ou dois OAuth) estourarem
+  `maxSocialAccounts`. Admin também adquire o lock (é barato), mas continua sem limite.
+- Liberação: sempre no `finally`, somente com o token da própria aquisição e idempotente; erro
+  ao liberar é logado sem mascarar o erro original e o TTL curto expira o lock. Há apenas um
+  lock por usuário e nenhuma chamada de rede externa dentro dele, então não há deadlock.
 
 ## 6. Rotas
 
@@ -185,11 +233,11 @@ Todas em `/api/v1/social-accounts/oauth` (detalhes no [`API_REFERENCE.md`](API_R
 
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
-| GET | `/oauth/status` | autenticado + recurso `socialAccounts` | `{ enabled, hasConfigId, missing }` |
-| POST | `/oauth/start` | autenticado + recurso `socialAccounts` (rate limit 20/min por IP) | `{ url }` do diálogo; `503 META_OAUTH_NOT_CONFIGURED` se faltar configuração |
-| GET | `/oauth/callback` | **público** | valida state, troca code/token, descobre contas e redireciona para o front |
-| GET | `/oauth/session/:sessionId` | autenticado (dono) | `{ id, provider, expiresAt, candidates, limit, currentCount, availableSlots }`; candidatos sem tokens |
-| POST | `/oauth/session/:sessionId/complete` | autenticado (dono) | body `{ keys: string[] }` (chaves `PLATFORM:externalId`); retorna `{ connected, updated, skipped }` |
+| GET | `/oauth/status` | autenticado + recurso `socialAccounts` | `{ enabled, hasConfigId, missing }` (config completa: App ID, App Secret, redirect válido, config_id/escopos) |
+| POST | `/oauth/start` | autenticado + recurso `socialAccounts` (rate limit 20/min por IP e por usuário) | gera state + nonce, grava o cookie HttpOnly do nonce e retorna `{ url }` do diálogo; `503 META_OAUTH_NOT_CONFIGURED` se faltar configuração (inclusive redirect inválido/ausente em produção) |
+| GET | `/oauth/callback` | **público** (rate limit 60/min por IP) | apaga o cookie de nonce; valida state + cookie; troca code/token; descobre contas e redireciona para o front |
+| GET | `/oauth/session/:sessionId` | autenticado (dono) + rate limit 60/min (IP e usuário) | `{ id, provider, expiresAt, candidates, limit, currentCount, availableSlots }`; candidatos sem tokens |
+| POST | `/oauth/session/:sessionId/complete` | autenticado (dono) + rate limit 60/min (IP e usuário) | body `{ keys: string[] }` (chaves `PLATFORM:externalId`); lock por usuário, validação/planejamento completos, rollback em falha; retorna `{ connected, updated }` |
 | DELETE | `/oauth/session/:sessionId` | autenticado (dono) | cancela a sessão `{ id, canceled: true }` |
 
 Candidato público (`GET session`):
@@ -225,33 +273,62 @@ Candidato público (`GET session`):
 ### Regras do `complete`
 
 1. `keys` precisa ser array não vazio de strings (deduplicado, máximo 100). Chave
-   desconhecida → `400 OAUTH_INVALID_SELECTION`.
+   desconhecida → `400 OAUTH_INVALID_SELECTION` (sessão restaurada, nada é gravado).
 2. Sessão inexistente/de outro usuário → `404 OAUTH_SESSION_NOT_FOUND`; expirada →
    `410 OAUTH_SESSION_EXPIRED` (sessão expirada é apagada).
-3. Conflito com conta de outro usuário → `409 ACCOUNT_ALREADY_CONNECTED`, sem criar nada.
-4. Limite do plano (`access.maxSocialAccounts`; admin sem limite): conta apenas as selecionadas
+3. O claim da sessão é atômico (`findOneAndDelete` com dono + `expiresAt > agora`); qualquer
+   falha posterior restaura a sessão (re-inserção com os mesmos candidatos/tokens cifrados/
+   `expiresAt`), então o usuário pode tentar de novo ou ajustar a seleção.
+4. **Lock por usuário** (`tb_userLocks`): adquirido antes de reler as contas e mantido até o
+   fim das gravações. Se outra operação do mesmo usuário estiver em andamento →
+   `409 ACCOUNT_OPERATION_IN_PROGRESS` (sessão restaurada) — tente novamente em instantes.
+5. **Planejamento completo antes de gravar** (dentro do lock): relê as contas existentes,
+   separa reconexões de contas novas (`planOAuthSelection`), detecta conflito com conta de
+   **outro** usuário (`409 ACCOUNT_ALREADY_CONNECTED`, nada é gravado), valida o limite do
+   plano (`plan.newKeys.length`; admin sem limite) e faz o `decryptToken` de **todos** os
+   selecionados antes de qualquer escrita.
+6. Limite do plano (`access.maxSocialAccounts`; admin sem limite): conta apenas as selecionadas
    que ainda **não** existem para o usuário. Se exceder → `403 ACCOUNT_LIMIT_REACHED` com
    `{ limit, current, available }` e mensagem indicando quantas ainda pode conectar; nada é
    criado e a sessão é restaurada para ajustar a seleção.
-5. Para cada selecionada:
-   - já existe conta do usuário com `(platform, externalId)` → reconexão: atualiza
-     `accessTokenEnc`, `username`, `tokenExpiresAt`, `metadata`, `healthStatus: 'connected'`,
-     `lastError: null`, `lastCheckedAt` (preserva `id`, `isActive`, automações e histórico);
-   - não existe → cria `tb_socialAccounts` com `userId`, `platform`, `externalId`, `username`,
-     `accessTokenEnc`, `tokenExpiresAt`, `metadata`, `isActive: true`,
-     `healthStatus: 'connected'`.
-   Corrida no índice único `(platform, externalId)` é tratada: mesma conta do usuário é
-   atualizada; de outro usuário entra em `skipped` (`{ key, reason: 'conflict' }`).
-6. Resposta: `{ connected: [contas públicas], updated: [contas públicas], skipped: [...] }` —
-   sempre via `toPublicAccount`, sem tokens.
+7. Execução com **rollback**: para cada selecionada:
+   - já existe conta do usuário com `(platform, externalId)` → reconexão: tira snapshot completo
+     da conta antes de alterar; atualiza `accessTokenEnc`, `username`, `tokenExpiresAt`,
+     `metadata`, `healthStatus: 'connected'`, `lastError: null`, `lastCheckedAt` (preserva `id`,
+     `isActive`, automações e histórico);
+   - não existe → cria `tb_socialAccounts` com `id` uuid pré-gerado (`userId`, `platform`,
+     `externalId`, `username`, `accessTokenEnc`, `tokenExpiresAt`, `metadata`, `isActive: true`,
+     `healthStatus: 'connected'`).
+   Se qualquer gravação falhar (inclusive `E11000` de corrida do índice único
+   `(platform, externalId)` com OAuth de outro usuário), as contas criadas nesta requisição
+   são deletadas, as atualizadas são restauradas dos snapshots (ordem inversa), a sessão é
+   restaurada e a resposta é `409 ACCOUNT_ALREADY_CONNECTED` (duplicidade/conflito) ou `500`
+   genérico (erro inesperado) — **nunca há criação parcial nem 200 com conflito**. Os erros de
+   rollback são logados sem dados sensíveis.
+8. Resposta: `{ connected: [contas públicas], updated: [contas públicas] }` — sempre via
+   `toPublicAccount`, sem tokens. O antigo campo `skipped` foi removido: conflitos falham a
+   seleção inteira com `409` e rollback (o front refaz a leitura da sessão para refletir
+   `available`/`availableSlots`).
 
 ## 7. Segurança
 
-- **CSRF/state**: HMAC-SHA256 sobre payload base64url com `userId`, `nonce` aleatório (16
-  bytes) e `exp`; comparação em tempo constante (`crypto.timingSafeEqual`); validade
-  `META_OAUTH_STATE_TTL_MS`. State inválido/adulterado/expirado → redirect `invalid_state`.
+- **CSRF/state + vínculo com o navegador**: o state é HMAC-SHA256 sobre payload base64url com
+  `userId`, `nonce` aleatório de uso único (32 bytes) e `exp`; comparação em tempo constante
+  (`crypto.timingSafeEqual`); validade `META_OAUTH_STATE_TTL_MS`. O `nonce` também é gravado em
+  cookie `comentou_oauth_nonce` com `HttpOnly`, `SameSite=Lax`,
+  `Path=/api/v1/social-accounts/oauth`, `Max-Age` igual ao TTL do state e `Secure` em produção
+  (em dev HTTP não leva `Secure`). O callback público exige o cookie e compara o nonce com o do
+  state em tempo constante: sem cookie ou divergente → redirect `invalid_state` sem trocar o
+  `code`. O cookie é apagado (`Max-Age=0` + `Expires` no passado) em **toda** saída do callback
+  (sucesso ou erro), garantindo uso único. State inválido/adulterado/expirado ou ausente →
+  `invalid_state`.
+- **CORS com credenciais**: `cors({ origin: corsOriginCallback, credentials: true })` com o
+  callback de origem já existente (allowlist); o front envia `credentials: 'include'` em
+  `request()` para o cookie ser armazenado no `start` cross-origin (`VITE_API_URL`). O callback
+  é navegação top-level GET da Meta (cookie `SameSite=Lax` enviado).
 - **Sem confiança em dados do query**: do callback só são lidos `code`, `state` e `error`;
-  `error_description` nunca é repassado ao front nem logado.
+  `error_description` nunca é repassado ao front nem logado. O motivo do redirect passa por
+  allowlist (`normalizeOAuthErrorReason`).
 - **Tokens em repouso**: AES-256-GCM (`TOKEN_ENCRYPTION_KEY`) tanto em `tb_oauthSessions` quanto
   em `tb_socialAccounts`; `accessToken`/`accessTokenEnc` nunca aparecem em respostas (listagem,
   sessão, complete, exportação, LGPD) e nunca são logados.
@@ -260,13 +337,22 @@ Candidato público (`GET session`):
 - **Ownership**: `session`, `complete` e `cancel` filtram por `{ id, userId }` — um usuário não
   lê nem completa sessão de outro (resposta 404).
 - **Uso único**: claim atômico `findOneAndDelete` no `complete`; `delete` no `cancel` e na
-  expiração; TTL no MongoDB.
-- **Rate limit**: `POST /oauth/start` limitado a 20 requisições/min por IP (em memória, por
-  processo).
+  expiração; TTL no MongoDB; restauração da sessão em falha (para nova tentativa/ajuste).
+- **Atomicidade e concorrência**: lock atômico por usuário em `tb_userLocks` (TTL 15s, token de
+  posse, liberado no `finally` somente pelo dono, com retry curto/`409`) serializa `complete`
+  OAuth e `POST /social-accounts` ao redor de `checkAccountQuota` + gravação, impedindo estouro
+  de `maxSocialAccounts` por check-then-act. O `complete` valida/planeja tudo antes de gravar
+  (inclusive decrypt de todos os tokens), tira snapshots das contas atualizadas e, em qualquer
+  erro de gravação (incluindo `E11000`), faz rollback (deleta criadas, restaura snapshots),
+  restaura a sessão e responde `409` (conflito/duplicidade) ou `500` (erro inesperado) — sem
+  criação parcial.
+- **Rate limit**: `POST /oauth/start` 20/min (IP e usuário); `GET /oauth/callback` 60/min por
+  IP; `GET /oauth/session/:sessionId` e `POST .../complete` 60/min por IP e por usuário
+  autenticado (`userScoped`). Em memória, por processo; `429 RATE_LIMITED` com `Retry-After`.
 - **Paginação**: `paging.next` de `/me/accounts` só é seguido se tiver a mesma origem da
   `META_GRAPH_BASE_URL` (evita vazar `access_token` para outro host).
 - **Erros amigáveis**: mensagens de `MetaOAuthError` são fixas e genéricas; o front recebe
-  apenas `?oauth=error&reason=<motivo>`.
+  apenas `?oauth=error&reason=<motivo>` da allowlist.
 
 ## 8. Compatibilidade com o restante do sistema
 
@@ -277,31 +363,50 @@ Candidato público (`GET session`):
   `(platform, externalId)`) e o worker da fila funcionam sem mudança; o loop guard usa
   `metadata.instagramBusinessId`, preenchido pelo OAuth.
 - A criação manual (`POST /social-accounts`) compartilha a mesma regra de limite
-  (`checkAccountQuota` em `socialAccountService.ts`) e mantém o comportamento anterior
-  (duplicidade → 409, limite → 403 `ACCOUNT_LIMIT_REACHED`).
+  (`checkAccountQuota` em `socialAccountService.ts`) e o mesmo lock por usuário
+  (`acquireUserLock`), mantendo o comportamento anterior (duplicidade → 409, limite → 403
+  `ACCOUNT_LIMIT_REACHED`, lock ocupado → 409 `ACCOUNT_OPERATION_IN_PROGRESS`).
 
 ## 9. Arquivos relacionados
 
 | Arquivo | Papel |
 | --- | --- |
 | `src/config/env.ts` / `.env.example` | variáveis `META_APP_ID`, `META_LOGIN_CONFIG_ID`, `META_REDIRECT_URI`, `META_OAUTH_SCOPES`, `META_OAUTH_STATE_TTL_MS`, `META_OAUTH_SESSION_TTL_MS` |
-| `src/helpers/oauthState.ts` | `signOAuthState` / `verifyOAuthState` (HMAC-SHA256, expiração, timing-safe) |
-| `src/providers/metaOAuth.ts` | URL do diálogo, troca de code, token longo, `/me/accounts`, `/me/instagram_accounts`, normalização |
+| `src/helpers/oauthState.ts` | `createOAuthState` / `signOAuthState` / `verifyOAuthState` (HMAC-SHA256, nonce, expiração, timing-safe) e allowlist `normalizeOAuthErrorReason` |
+| `src/helpers/oauthCookie.ts` | cookie HttpOnly do nonce (`serializeOAuthNonceCookie`, `clearOAuthNonceCookie`, `readCookie`, `oauthNonceMatches`) |
+| `src/config/cors.ts` / `src/server.ts` | CORS com `credentials: true` e callback de origem existente |
+| `src/middleware/rateLimit.middleware.ts` | rate limit em memória com opção `userScoped` (IP e usuário) |
+| `src/providers/metaOAuth.ts` | URL do diálogo, status/validação de redirect HTTPS, troca de code, token longo, `/me/accounts`, `/me/instagram_accounts`, normalização |
 | `src/domains/schemas/tb_oauthSessions.ts` | sessão temporária com tokens criptografados e índice TTL |
-| `src/modules/socialAccounts/socialAccountOAuthController.ts` | status, start, callback, session, complete, cancel |
-| `src/modules/socialAccounts/socialAccountService.ts` | projeção pública, limite de contas (`checkAccountQuota`), upsert OAuth |
-| `src/modules/socialAccounts/socialAccountRouter.ts` | callback público + rotas autenticadas |
-| `tests/oauth.test.ts` | testes de state, URL, normalização, trocas de token (fetch fake), fallback e paginação |
-| `FRONT/src/pages/Accounts.tsx` | botão principal, modal de seleção, toasts e retorno `?oauth=` |
-| `FRONT/src/lib/api.ts` / `FRONT/src/types.ts` | `oauthStatus`, `oauthStart`, `oauthSession`, `oauthComplete`, `oauthCancel` e tipos |
+| `src/domains/schemas/tb_userLocks.ts` | lock atômico por usuário (`_id = userId`, `token`, `expiresAt` TTL) |
+| `src/modules/socialAccounts/socialAccountOAuthController.ts` | status, start (state+cookie), callback (state+cookie), session, complete (lock/planejamento/rollback), cancel |
+| `src/modules/socialAccounts/socialAccountService.ts` | projeção pública, limite (`checkAccountQuota`), planejamento puro (`planOAuthSelection`), snapshot/rollback |
+| `src/modules/socialAccounts/userLockService.ts` | aquisição/liberação do lock por usuário (`acquireUserLock`) |
+| `src/modules/socialAccounts/socialAccountRouter.ts` | callback público + rotas autenticadas com rate limits |
+| `src/modules/socialAccounts/socialAccountController.ts` | criação manual sob o lock por usuário |
+| `tests/oauth.test.ts` | testes de state/nonce/cookie, allowlist, redirect HTTPS, URL, normalização, trocas de token (fetch fake), fallback, paginação, plano e snapshot de rollback |
+| `FRONT/src/pages/Accounts.tsx` | botão principal (também no limite, para reconexão), modal de seleção, toasts, retorno `?oauth=` e tratamento de erro |
+| `FRONT/src/lib/api.ts` / `FRONT/src/types.ts` | `credentials: 'include'`, `oauthStatus`, `oauthStart`, `oauthSession`, `oauthComplete`, `oauthCancel` e tipos |
 
 ## 10. Testes e limitações
 
-- Coberto por testes unitários (`npm test` em `API/`): `oauthState` (válido, adulterado,
-  expirado, segredo errado, formato inválido), `buildOAuthUrl` (`config_id` vs `scope`),
-  `getMetaOAuthStatus`, `normalizeMetaCandidates`, `exchangeCodeForToken`,
-  `exchangeForLongLivedToken`, `discoverMetaAssets` (fallback IG tolerante a 404) e paginação
-  confiável — todos com `fetch` injetado.
+- Coberto por testes unitários (`npm test` em `API/`, 25 testes): `oauthState`
+  (válido, adulterado, expirado, segredo errado, formato inválido), `createOAuthState`
+  (nonce/TTL), cookie de nonce (atributos, `Secure` só em produção, leitura, limpeza,
+  comparação), allowlist de motivos, `isValidOAuthRedirectUri`/`getMetaOAuthStatus`
+  (HTTPS obrigatório em produção), `buildOAuthUrl` (`config_id` vs `scope`),
+  `normalizeMetaCandidates`, `exchangeCodeForToken`, `exchangeForLongLivedToken`,
+  `discoverMetaAssets` (fallback IG tolerante a 404), paginação confiável,
+  `planOAuthSelection`, `toRestorableSnapshot` e `lockExpiresAt` — os de rede usam `fetch`
+  injetado.
+- **Não testado contra a Meta real** nesta entrega: a autorização no diálogo, as permissões do
+  app, o `/me/instagram_accounts` real e a revogação/expiração de tokens dependem do app Meta
+  configurado e aprovado. O cookie em navegador real entre domínios distintos também depende de
+  front e API serem same-site; valide no ambiente de deploy (idealmente subdomínios do mesmo
+  domínio, HTTPS) antes de publicar.
+- Os testes unitários não sobem MongoDB: a aquisição real do lock em `tb_userLocks`, o claim
+  atômico da sessão e o rollback de contas são exercitados via helpers puros e devem ser
+  validados em teste de integração/homologação com banco real.
 - **Não testado contra a Meta real** nesta entrega: a autorização no diálogo, as permissões do
   app, o `/me/instagram_accounts` real e a revogação/expiração de tokens dependem do app Meta
   configurado e aprovado. Valide em modo Development com uma Página de teste e um Instagram
@@ -314,12 +419,16 @@ Candidato público (`GET session`):
 
 | Sintoma | Causa provável / ação |
 | --- | --- |
-| Botão “Conectar com Instagram/Facebook” desabilitado e aviso de indisponibilidade | `GET /oauth/status` retornou `enabled: false` — faltam `META_APP_ID`, `META_APP_SECRET` ou `META_REDIRECT_URI`; ver `missing` na resposta. Use a conexão manual ou configure o `.env` e reinicie a API |
-| `POST /oauth/start` → `503 META_OAUTH_NOT_CONFIGURED` | mesma causa acima (API sem env de OAuth) |
-| Retorno `?oauth=error&reason=invalid_state` | `state` expirado (`META_OAUTH_STATE_TTL_MS`), adulterado ou `JWT_KEY` mudou entre start e callback (ex.: instâncias com segredos diferentes) |
+| Botão “Conectar com Instagram/Facebook” desabilitado e aviso de indisponibilidade | `GET /oauth/status` retornou `enabled: false` — faltam `META_APP_ID`, `META_APP_SECRET` ou redirect URI válido (`META_REDIRECT_URI`/`API_PUBLIC_URL`; em produção precisa ser HTTPS e não cai em localhost); ver `missing` na resposta. Use a conexão manual ou configure o `.env` e reinicie a API |
+| `POST /oauth/start` → `503 META_OAUTH_NOT_CONFIGURED` | mesma causa acima (API sem env de OAuth ou redirect ausente/inválido em produção) |
+| Retorno `?oauth=error&reason=invalid_state` | `state` expirado (`META_OAUTH_STATE_TTL_MS`), adulterado, `JWT_KEY` diferente entre start e callback (instâncias com segredos distintos), **cookie `comentou_oauth_nonce` ausente** (outro navegador, cookie bloqueado, front/API cross-site) ou nonce divergente. Refazer a conexão no mesmo navegador; em produção garantir front/API same-site e HTTPS |
+| `Set-Cookie` do nonce não aparece no navegador após `POST /oauth/start` | CORS sem `credentials: true` na API, front sem `credentials: 'include'`, ou front/API em sites diferentes bloqueando cookie `SameSite=Lax`. Conferir `server.ts`/`cors.ts` e `FRONT/src/lib/api.ts` |
 | Retorno `?oauth=empty` | Nenhuma Página/IG utilizável: o usuário não é admin da Página, o app não recebeu `pages_show_list`, o IG não está vinculado à Página ou as permissões do `config_id`/escopos não foram marcadas |
 | Retorno `?oauth=error&reason=meta_error` | Redirect URI diferente do cadastrado, App Secret incorreto, `code` já usado/expirado ou permissão negada. Conferir logs da API (`[oauth] callback falhou em <step>`) e o painel da Meta |
-| `403 ACCOUNT_LIMIT_REACHED` no complete | Seleção tem mais contas novas do que as vagas do plano (`available`). A sessão é restaurada: desmarque contas ou faça upgrade |
-| `409 ACCOUNT_ALREADY_CONNECTED` | Conta já conectada em outro usuário do Comentou. Desmarque a conta marcada como indisponível |
+| `403 ACCOUNT_LIMIT_REACHED` no complete | Seleção tem mais contas novas do que as vagas do plano (`available`). A sessão é restaurada e o front refaz a leitura: desmarque contas ou faça upgrade |
+| `409 ACCOUNT_ALREADY_CONNECTED` no complete | Conta já conectada em outro usuário do Comentou (inclusive corrida no índice único). Rollback + sessão restaurada; o front refaz a leitura e a conta aparece como “Indisponível” — desmarque-a e tente de novo |
+| `409 ACCOUNT_OPERATION_IN_PROGRESS` (complete ou criação manual) | Outra operação de contas do mesmo usuário está em andamento (lock `tb_userLocks` ocupado). A sessão é restaurada; aguarde alguns segundos e tente novamente |
+| `500` genérico no complete | Erro inesperado durante a gravação: a API faz rollback (sem criação parcial), restaura a sessão e loga só nome/código do erro. O front fecha o fluxo por segurança; iniciar a conexão novamente |
 | `410 OAUTH_SESSION_EXPIRED` / `404 OAUTH_SESSION_NOT_FOUND` | Sessão passou de `META_OAUTH_SESSION_TTL_MS`, já foi concluída/cancelada ou é de outro usuário. Inicie novamente |
+| `429 RATE_LIMITED` | Muitas requisições de OAuth em pouco tempo (start 20/min; callback/session/complete 60/min por IP e usuário). Aguardar o `Retry-After` |
 | Conta conecta mas health-check/webhook não funcionam | Confirme que o webhook está assinado nos campos certos e que o app tem as permissões aprovadas; tokens de Página só funcionam para a Página/IG vinculado autorizado |

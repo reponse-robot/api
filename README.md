@@ -109,17 +109,24 @@ npm run build
 ```
 
 Cobertura atual: helpers de plano (normalização de legado `plus`/`basic` → `criador`), spintax e
-utilitários em `tests/helpers.test.ts`; OAuth da Meta (state HMAC, URL do diálogo, normalização
-de Páginas/Instagram, troca de tokens e fallback com `fetch` fake) em `tests/oauth.test.ts`.
+utilitários em `tests/helpers.test.ts`; OAuth da Meta (state/nonce/cookie, allowlist de erros,
+redirect HTTPS, URL do diálogo, normalização de Páginas/Instagram, troca de tokens com `fetch`
+fake, fallback, paginação, plano e snapshot de rollback, lock) em `tests/oauth.test.ts`.
 O fluxo de revisão está em `../docs/REVISAO_CODIGO.md`.
 
 ## OAuth da Meta (resumo)
 
-- Sem `META_APP_ID` + `META_APP_SECRET` (+ redirect URI), a conexão automática fica
-  indisponível (`503 META_OAUTH_NOT_CONFIGURED`; o front desabilita o botão) e o modo manual
-  “Conexão manual (avançado)” continua funcionando.
+- Sem `META_APP_ID` + `META_APP_SECRET` + redirect URI válido (HTTPS em produção; HTTP localhost
+  só em dev), a conexão automática fica indisponível (`503 META_OAUTH_NOT_CONFIGURED`; o front
+  desabilita o botão) e o modo manual “Conexão manual (avançado)” continua funcionando.
 - Com `META_LOGIN_CONFIG_ID` (Login for Business) o diálogo usa `config_id`; sem ele, usa
   `META_OAUTH_SCOPES` (fallback documentado em `.env.example`).
 - `META_REDIRECT_URI` precisa ser idêntico ao cadastrado no app da Meta (padrão em dev:
-  `http://localhost:2222/api/v1/social-accounts/oauth/callback`).
+  `http://localhost:2222/api/v1/social-accounts/oauth/callback`). Em `PRODUCTION`, sem
+  `META_REDIRECT_URI` e sem `API_PUBLIC_URL`, o redirect fica vazio e o OAuth fica desabilitado
+  (nunca cai em localhost).
+- O `start` grava cookie `HttpOnly; SameSite=Lax` com o nonce do state; o callback exige state +
+  cookie e sempre apaga o cookie. O front usa `credentials: 'include'` e o CORS da API
+  `credentials: true`. O `complete` usa lock por usuário (`tb_userLocks`) e rollback atômico
+  (resposta `{ connected, updated }`, sem `skipped`).
 - Passo a passo completo em [`docs/META_OAUTH.md`](docs/META_OAUTH.md).
