@@ -14,9 +14,18 @@ function int(value: string | undefined, fallback: number): number {
 
 const SMTP_PORT = int(process.env['SMTP_PORT'], 587)
 
+// Saltos de proxy confiados pelo Express (`trust proxy`). Em Vercel/atrás de um
+// proxy reverso, 1 salto; use 0 para desligar, ou N para N proxies.
+function trustProxySetting(raw: string | undefined): number | boolean {
+  if (raw === undefined || raw === '') return 1
+  if (/^\d+$/.test(raw.trim())) return Number(raw.trim())
+  return ['1', 'true', 'yes', 'on'].includes(raw.trim().toLowerCase())
+}
+
 export const env = {
   PORT: int(process.env['PORT'], 2222),
   ENVIRONMENT: process.env['ENVIRONMENT'] || 'DEVELOP',
+  TRUST_PROXY: trustProxySetting(process.env['TRUST_PROXY']),
   JWT_KEY: process.env['JWT_KEY'] || '',
   JWT_EXPIRES_IN: process.env['JWT_EXPIRES_IN'] || '7d',
 

@@ -25,6 +25,9 @@ if (isProduction && /(^|:\/\/)(localhost|127\.0\.0\.1)(:|\/|$)/.test(env.APP_URL
 }
 
 app.disable('x-powered-by')
+// Necessário para req.ip (rate limit) refletir o cliente real atrás do proxy
+// da Vercel/reverso. Configurável por TRUST_PROXY (padrão 1 salto).
+app.set('trust proxy', env.TRUST_PROXY)
 app.use(cors({ origin: corsOriginCallback }))
 
 // Guarda o corpo bruto para validar a assinatura x-hub-signature-256 da Meta.

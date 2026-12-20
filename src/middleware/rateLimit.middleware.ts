@@ -12,8 +12,9 @@ const buckets = new Map<string, Bucket>()
 const MAX_KEYS = 10_000
 
 function clientIp(req: Request): string {
-  const forwarded = str(req.headers['x-forwarded-for']).split(',')[0]?.trim()
-  return forwarded || req.ip || 'desconhecido'
+  // Usa req.ip (trust proxy configurado em server.ts) em vez de confiar
+  // diretamente no primeiro valor de x-forwarded-for, que o cliente controla.
+  return req.ip || req.socket.remoteAddress || 'desconhecido'
 }
 
 function sweep(now: number): void {

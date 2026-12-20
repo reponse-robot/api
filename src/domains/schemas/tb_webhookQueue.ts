@@ -17,6 +17,8 @@ export interface IWebhookQueue {
   claimToken: string | null
   lockedAt: Date | null
   lastError: string | null
+  /** Data em que o documento pode ser removido pelo TTL (FAILED/DONE); null = não expira. */
+  expiresAt: Date | null
   createdAt: Date
   updatedAt: Date
 }
@@ -41,6 +43,7 @@ const tb_webhookQueue = mongoose.model<IWebhookQueue>(
       claimToken: { type: String, default: null },
       lockedAt: { type: Date, default: null },
       lastError: { type: String, default: null },
+      expiresAt: { type: Date, default: null },
     },
     { timestamps: true },
   ),
@@ -48,17 +51,11 @@ const tb_webhookQueue = mongoose.model<IWebhookQueue>(
 
 tb_webhookQueue.schema.index({ status: 1, nextRunAt: 1, createdAt: 1 })
 tb_webhookQueue.schema.index({ claimToken: 1 })
-// TTL: apaga itens com falha definitiva automaticamente após 7 dias.
-tb_webhookQueue.schema.index(
-  { updatedAt: 1 },
-  { expireAfterSeconds: 604_800, partialFilterExpression: { status: 'FAILED' } },
-)
-// Itens concluídos ficam retidos por 30 dias: o índice único global de
-// `externalEventId` continua bloqueando reentregas da Meta nesse período sem
-// acumular a fila para sempre.
-tb_webhookQueue.schema.index(
-  { updatedAt: 1 },
-  { expireAfterSeconds: 2_592_000, partialFilterExpression: { status: 'DONE' } },
-)
+// TTL único em `expiresAt` (expiração imediata quando a data chega):
+// FAILED grava now+7 dias; DONE grava now+30 dias para manter o índice único
+// global de `externalEventId` bloqueando reentregas da Meta; PENDING/PROCESSING
+// ficam com expiresAt=null (nunca expiram). Um único índice evita o conflito de
+// dois índices TTL sobre o mesmo campo.
+tb_webhookQueue.schema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 })
 
 export default tb_webhookQueue

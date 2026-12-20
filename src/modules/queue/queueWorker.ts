@@ -214,21 +214,6 @@ async function processSingleItem(item: IWebhookQueue): Promise<void> {
     }
   }
 
-  // Cota mensal: incremento atômico condicionado a actionsUsed < quota.
-  // Se uma tentativa anterior já enviou parte das mensagens (retry após falha
-  // parcial), a cota daquela interação já foi debitada — não debita de novo.
-  const alreadyCharged = Boolean(existingLog?.replySent || existingLog?.dmSent)
-  let consumedNow = false
-  if (!alreadyCharged) {
-    const access = await getPlanAccess(account.userId)
-    const reserved = await consumeMonthlyAction(account.userId, access.monthlyQuota)
-    if (!reserved) {
-      await recordInteractionLog({ ...baseLog, status: 'SKIPPED_QUOTA' })
-      return
-    }
-    consumedNow = true
-  }
-
   let trackingUrl: string | undefined
   if (matchedRule.shortLinkId) {
     const shortLink = await tb_shortLinks
@@ -243,6 +228,23 @@ async function processSingleItem(item: IWebhookQueue): Promise<void> {
 
   const replyMessage = wantsPublic ? renderTemplate(matchedRule.publicTemplates, vars) : ''
   const dmMessage = wantsDm ? renderTemplate(matchedRule.dmTemplates, vars) : ''
+
+  // Cota mensal: incremento atômico condicionado a actionsUsed < quota.
+  // Só é debitada depois de todas as leituras/montagem de mensagem darem certo:
+  // erro de banco antes daqui cai no retry sem consumir cota.
+  // Se uma tentativa anterior já enviou parte das mensagens (retry após falha
+  // parcial), a cota daquela interação já foi debitada — não debita de novo.
+  const alreadyCharged = Boolean(existingLog?.replySent || existingLog?.dmSent)
+  let consumedNow = false
+  if (!alreadyCharged) {
+    const access = await getPlanAccess(account.userId)
+    const reserved = await consumeMonthlyAction(account.userId, access.monthlyQuota)
+    if (!reserved) {
+      await recordInteractionLog({ ...baseLog, status: 'SKIPPED_QUOTA' })
+      return
+    }
+    consumedNow = true
+  }
 
   const tokenAccount: MetaAccountToken = {
     externalId: account.externalId,
@@ -351,13 +353,15 @@ export async function processQueueBatch(limit = BATCH_SIZE): Promise<QueueCycleR
         ? { _id: item._id, status: 'PROCESSING' as const, claimToken }
         : { _id: item._id, status: 'PROCESSING' as const }
       if (item.attempts >= Math.max(1, item.maxAttempts || MAX_ATTEMPTS)) {
+        const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
         await tb_webhookQueue.updateOne(claimedFilter, {
           $set: {
             status: 'FAILED',
             lastError: message,
             claimToken: null,
             lockedAt: null,
-            nextRunAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+            nextRunAt: expiresAt,
+            expiresAt,
           },
         })
       } else {
@@ -368,6 +372,7 @@ export async function processQueueBatch(limit = BATCH_SIZE): Promise<QueueCycleR
             claimToken: null,
             lockedAt: null,
             nextRunAt: new Date(Date.now() + item.attempts * RETRY_BASE_MS),
+            expiresAt: null,
           },
         })
       }
@@ -382,7 +387,14 @@ export async function processQueueBatch(limit = BATCH_SIZE): Promise<QueueCycleR
       ? { _id: { $in: idsToDone }, status: 'PROCESSING' as const, claimToken }
       : { _id: { $in: idsToDone }, status: 'PROCESSING' as const }
     await tb_webhookQueue.updateMany(doneFilter, {
-      $set: { status: 'DONE', claimToken: null, lockedAt: null, lastError: null },
+      $set: {
+        status: 'DONE',
+        claimToken: null,
+        lockedAt: null,
+        lastError: null,
+        // Retenção de 30 dias para bloquear reentregas duplicadas da Meta.
+        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+      },
     })
   }
 

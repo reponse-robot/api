@@ -20,7 +20,9 @@
 - **Rate limit** em memória (`middleware/rateLimit.middleware.ts`): login 20/15 min por IP e
   por e-mail; cadastro 20/h por IP; verificação 30/15 min; reenvio de verificação e recuperação
   de senha 5/15 min por IP e e-mail; redefinição 15/15 min. Resposta `429` com
-  `code: RATE_LIMITED` e `Retry-After`.
+  `code: RATE_LIMITED` e `Retry-After`. O IP vem de `req.ip` com `trust proxy` configurado por
+  `TRUST_PROXY` (padrão 1 salto); não lemos `x-forwarded-for` diretamente, pois o cliente pode
+  forjá-lo.
 
 ## 2. Senhas e códigos
 

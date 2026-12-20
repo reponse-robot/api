@@ -10,6 +10,7 @@ obrigatórias.
 | --- | --- | --- |
 | `ENVIRONMENT` | `DEVELOP` | `PRODUCTION` ativa exigências de produção |
 | `PORT` | `2222` | porta HTTP |
+| `TRUST_PROXY` | `1` | saltos de proxy confiados por `req.ip` (rate limit). `1` para Vercel/um proxy reverso; `0` desliga; ou número de saltos |
 | `JWT_KEY` | — | segredo do JWT; **obrigatório em produção** (erro no boot se ausente) |
 | `JWT_EXPIRES_IN` | `7d` | validade do token |
 | `FRONT_URL` / `APP_URL` | `http://localhost:5173` | URL pública do front usada em e-mails e CORS; `FRONT_URL` tem prioridade |

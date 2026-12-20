@@ -59,6 +59,7 @@ Arquivo: `src/modules/webhooks/metaWebhookController.ts` + `src/helpers/signatur
 | `nextRunAt` | quando pode ser reivindicado (backoff em falhas) |
 | `claimToken` / `lockedAt` | reserva do worker e instante do lock |
 | `lastError` | último erro |
+| `expiresAt` | TTL: `FAILED` grava now+7 dias, `DONE` grava now+30 dias; `null` em `PENDING`/`PROCESSING` (índice TTL único `{ expiresAt: 1 }`, `expireAfterSeconds: 0`) |
 | `createdAt` / `updatedAt` | auditoria |
 
 ### 1.4 Claim em lotes de 100 (`claimBatch`)
@@ -93,8 +94,10 @@ Para cada item, em ordem FIFO:
 4. **Cooldown**: se `cooldownMinutes > 0` e existir `tb_interactionLogs` com
    `automationId`, mesmo `externalUserId`, `status: 'SENT'` dentro da janela, registra
    `SKIPPED_COOLDOWN` e encerra.
-5. **Cota mensal**: `getPlanAccess(userId)` → `consumeMonthlyAction(userId, monthlyQuota)`.
-   Se a cota estourou, registra `SKIPPED_QUOTA` e encerra (os envios para a Meta não acontecem).
+5. **Cota mensal**: `getPlanAccess(userId)` → `consumeMonthlyAction(userId, monthlyQuota)`,
+   chamada somente depois de todas as leituras (conta, regras, link curto, templates) e antes
+   do primeiro envio. Se a cota estourou, registra `SKIPPED_QUOTA` e encerra (os envios para a
+   Meta não acontecem). Falha de banco antes do débito cai no retry sem consumir cota.
    Em retry de uma interação que já enviou parte das mensagens (`replySent`/`dmSent` no log), a
    cota não é debitada de novo; se a tentativa falha sem enviar nada, `refundMonthlyAction`
    estorna o débito para o próximo retry cobrar uma única vez.
@@ -113,12 +116,14 @@ Para cada item, em ordem FIFO:
     `needs_reconnect` com `lastError`; o item segue para retry/falha.
 
 **Resultado do ciclo**: `{ claimed, processed, failed }`. Itens processados com sucesso viram
-`status: 'DONE'` (com `claimToken`/`lockedAt` limpos), mantendo o documento e o índice único por
-30 dias (TTL) para bloquear reentregas duplicadas da Meta. Em falha (os updates usam o
+`status: 'DONE'` (com `claimToken`/`lockedAt` limpos e `expiresAt = now + 30 dias`), mantendo o
+documento e o índice único por 30 dias (TTL em `expiresAt`) para bloquear reentregas duplicadas
+da Meta. Em falha (os updates usam o
 `claimToken` do lote, então um worker com lock vencido não altera item já reivindicado por
 outro):
-- se `attempts >= maxAttempts` → `status: 'FAILED'`, `nextRunAt = now + 7 dias`, `lastError`;
-- senão → volta para `PENDING` com backoff `attempts * 30s` e `lastError`.
+- se `attempts >= maxAttempts` → `status: 'FAILED'`, `nextRunAt`/`expiresAt = now + 7 dias`,
+  `lastError`;
+- senão → volta para `PENDING` com backoff `attempts * 30s`, `lastError` e `expiresAt: null`.
 - Em retry, o worker pula as etapas já registradas em `tb_interactionLogs` (`replySent`/`dmSent`),
   evitando reenviar resposta pública quando só a DM falhou.
 
