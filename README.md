@@ -42,7 +42,9 @@ simulados e toda a fila pode ser testada localmente.
 ## Rotas principais (`/api/v1`)
 
 - `/auth` — cadastro, login, verificação de e-mail, senha
-- `/users` — perfil, preferências, privacidade, LGPD e administração de usuários
+- `/users` — perfil, preferências, privacidade, LGPD e administração de usuários (senha manual
+  ou gerada aleatoriamente com envio de credenciais por e-mail; recuperação de senha por token
+  de uso único apagado ao trocar a senha)
 - `/social-accounts` — contas Instagram/Facebook conectadas
 - `/automations` — regras de comentário → resposta/DM (spintax, cooldown, link)
 - `/links` e `/r/:slug` — links curtos e rastreamento de cliques
