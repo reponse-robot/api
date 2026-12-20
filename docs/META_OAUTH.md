@@ -13,7 +13,7 @@ disponível como opção secundária **“Conexão manual (avançado)”**.
   passam pelo navegador, são criptografados com AES-256-GCM (`encryptToken`) e nunca são
   retornados pela API nem registrados em log.
 - Contas criadas no mesmo formato do modo manual (`tb_socialAccounts`), então `health-check`,
-  webhook `/api/v1/webhooks/meta` e o worker da fila funcionam sem alteração.
+  webhook `/api/v1/social-accounts/webhooks/meta` e o worker da fila funcionam sem alteração.
 
 > **Importante:** sem `META_APP_ID` + `META_APP_SECRET` (e um redirect URI válido) o OAuth fica
 > **indisponível**: `POST /social-accounts/oauth/start` responde `503 META_OAUTH_NOT_CONFIGURED`,
@@ -51,17 +51,17 @@ disponível como opção secundária **“Conexão manual (avançado)”**.
    - Produção: `https://<API_PUBLICA>/api/v1/social-accounts/oauth/callback`
      (ex.: `https://api.comentou.app.br/api/v1/social-accounts/oauth/callback`);
    - Desenvolvimento: `http://localhost:2222/api/v1/social-accounts/oauth/callback`.
-   O valor precisa ser **idêntico** ao `META_REDIRECT_URI` da API (sem barra final, mesmo
+   O valor precisa ser **idêntico** ao `META_OAUTH_REDIRECT_URI` da API (sem barra final, mesmo
    protocolo/host/porta) e ser **HTTPS em produção** (HTTP só é aceito em
-   `localhost`/`127.0.0.1` em desenvolvimento). Se `META_REDIRECT_URI` não for definido, a API
-   usa `API_PUBLIC_URL + /api/v1/social-accounts/oauth/callback`; em `PRODUCTION`, sem
-   `META_REDIRECT_URI` e sem `API_PUBLIC_URL`, o redirect fica **vazio** e o OAuth fica
+   `localhost`/`127.0.0.1` em desenvolvimento). Se `META_OAUTH_REDIRECT_URI` não for definido, a API
+   usa `PUBLIC_API_URL + /api/v1/social-accounts/oauth/callback`; em `PRODUCTION`, sem
+   `META_OAUTH_REDIRECT_URI` e sem `PUBLIC_API_URL`, o redirect fica **vazio** e o OAuth fica
    **indisponível** (`enabled: false` / `503 META_OAUTH_NOT_CONFIGURED`) — nunca cai em
    `localhost`.
 5. **App Secret**: copiar *Configurações → Básico → Chave secreta do app* para `META_APP_SECRET`
    (o mesmo segredo valida `x-hub-signature-256` do webhook).
 6. **Webhook** (independente do OAuth, mas necessário para o produto funcionar): cadastrar
-   `https://<API_PUBLICA>/api/v1/webhooks/meta` com o token `META_VERIFY_TOKEN` e assinar
+   `https://<API_PUBLICA>/api/v1/social-accounts/webhooks/meta` com o token `META_WEBHOOK_VERIFY_TOKEN` e assinar
    `comments`, `feed` e `mentions` (na Página e na conta Instagram vinculada). Detalhes em
    [`WEBHOOKS_E_FILA_FIFO.md`](WEBHOOKS_E_FILA_FIFO.md).
 7. **Modo de desenvolvimento e App Review**:
@@ -83,10 +83,12 @@ disponível como opção secundária **“Conexão manual (avançado)”**.
 | `META_APP_ID` | — | App ID do app da Meta. Obrigatório para habilitar o OAuth |
 | `META_APP_SECRET` | — | App Secret: valida webhook e troca o `code` no servidor. Obrigatório para o OAuth |
 | `META_LOGIN_CONFIG_ID` | — | Config ID do Login for Business / Unified Login. Quando presente, o diálogo usa `config_id` e não envia `scope` |
-| `META_REDIRECT_URI` | `API_PUBLIC_URL` + `/api/v1/social-accounts/oauth/callback`; em dev, se ausente, `http://localhost:<PORT>/api/v1/social-accounts/oauth/callback`; em `PRODUCTION` fica **vazio** se `META_REDIRECT_URI`/`API_PUBLIC_URL` não existirem | Callback do OAuth; deve ser idêntico ao cadastrado na Meta e **HTTPS em produção** (HTTP só em localhost/127.0.0.1 em dev). Redirect ausente/inválido desabilita o OAuth (`enabled: false`, `503` no start) — nunca gera URL com localhost em produção |
+| `PUBLIC_API_URL` | `http://localhost:<PORT>` (dev) | Base pública HTTPS da API sem barra final (padrão do `../automatize/api`; em dev, URL do túnel/redirecionador). Deriva `META_OAUTH_REDIRECT_URI` e a URL do webhook. Alias legado: `API_PUBLIC_URL` |
+| `META_OAUTH_REDIRECT_URI` | `PUBLIC_API_URL` + `/api/v1/social-accounts/oauth/callback`; em dev, se ausente, `http://localhost:<PORT>/api/v1/social-accounts/oauth/callback`; em `PRODUCTION` fica **vazio** se `META_OAUTH_REDIRECT_URI`/`PUBLIC_API_URL` não existirem | Callback do OAuth (**não é o webhook**); deve ser idêntico ao cadastrado na Meta e **HTTPS em produção** (HTTP só em localhost/127.0.0.1 em dev). Redirect ausente/inválido desabilita o OAuth (`enabled: false`, `503` no start) — nunca gera URL com localhost em produção. Alias legado: `META_REDIRECT_URI` |
 | `META_OAUTH_SCOPES` | `pages_show_list,pages_read_engagement,pages_manage_engagement,pages_messaging,instagram_basic,instagram_manage_comments,instagram_manage_messages,business_management` | Escopos de fallback quando `META_LOGIN_CONFIG_ID` está vazio |
 | `META_OAUTH_STATE_TTL_MS` | `600000` (10 min) | Validade do `state` assinado (CSRF) |
 | `META_OAUTH_SESSION_TTL_MS` | `900000` (15 min) | Validade da sessão temporária de seleção de contas (`tb_oauthSessions`) |
+| `META_WEBHOOK_VERIFY_TOKEN` | — | Token do GET de verificação do webhook (`hub.verify_token`). Alias legado: `META_VERIFY_TOKEN` |
 | `META_GRAPH_VERSION` | `v21.0` | Versão usada no diálogo e na Graph API |
 | `META_GRAPH_BASE_URL` | `https://graph.facebook.com` | Base da Graph API (o diálogo usa `https://www.facebook.com/<versão>/dialog/oauth`) |
 | `TOKEN_ENCRYPTION_KEY` | derivada em dev | Chave AES-256-GCM dos tokens (sessão OAuth e `tb_socialAccounts`); obrigatória em produção |
@@ -359,7 +361,7 @@ Candidato público (`GET session`):
 - `tb_socialAccounts` continua com `platform`, `externalId` (IG Business ID para Instagram;
   Page ID para Facebook), `username`, `accessTokenEnc`, `metadata` contendo
   `instagramBusinessId`/`pageId`/`source: 'oauth'`/`oauth: true`.
-- `POST /social-accounts/:id/health-check`, o webhook `/api/v1/webhooks/meta` (roteamento por
+- `POST /social-accounts/:id/health-check`, o webhook `/api/v1/social-accounts/webhooks/meta` (roteamento por
   `(platform, externalId)`) e o worker da fila funcionam sem mudança; o loop guard usa
   `metadata.instagramBusinessId`, preenchido pelo OAuth.
 - A criação manual (`POST /social-accounts`) compartilha a mesma regra de limite
@@ -371,7 +373,7 @@ Candidato público (`GET session`):
 
 | Arquivo | Papel |
 | --- | --- |
-| `src/config/env.ts` / `.env.example` | variáveis `META_APP_ID`, `META_LOGIN_CONFIG_ID`, `META_REDIRECT_URI`, `META_OAUTH_SCOPES`, `META_OAUTH_STATE_TTL_MS`, `META_OAUTH_SESSION_TTL_MS` |
+| `src/config/env.ts` / `.env.example` | variáveis `META_APP_ID`, `META_LOGIN_CONFIG_ID`, `META_OAUTH_REDIRECT_URI`, `META_OAUTH_SCOPES`, `META_OAUTH_STATE_TTL_MS`, `META_OAUTH_SESSION_TTL_MS` |
 | `src/helpers/oauthState.ts` | `createOAuthState` / `signOAuthState` / `verifyOAuthState` (HMAC-SHA256, nonce, expiração, timing-safe) e allowlist `normalizeOAuthErrorReason` |
 | `src/helpers/oauthCookie.ts` | cookie HttpOnly do nonce (`serializeOAuthNonceCookie`, `clearOAuthNonceCookie`, `readCookie`, `oauthNonceMatches`) |
 | `src/config/cors.ts` / `src/server.ts` | CORS com `credentials: true` e callback de origem existente |
@@ -419,7 +421,7 @@ Candidato público (`GET session`):
 
 | Sintoma | Causa provável / ação |
 | --- | --- |
-| Botão “Conectar com Instagram/Facebook” desabilitado e aviso de indisponibilidade | `GET /oauth/status` retornou `enabled: false` — faltam `META_APP_ID`, `META_APP_SECRET` ou redirect URI válido (`META_REDIRECT_URI`/`API_PUBLIC_URL`; em produção precisa ser HTTPS e não cai em localhost); ver `missing` na resposta. Use a conexão manual ou configure o `.env` e reinicie a API |
+| Botão “Conectar com Instagram/Facebook” desabilitado e aviso de indisponibilidade | `GET /oauth/status` retornou `enabled: false` — faltam `META_APP_ID`, `META_APP_SECRET` ou redirect URI válido (`META_OAUTH_REDIRECT_URI`/`PUBLIC_API_URL`; em produção precisa ser HTTPS e não cai em localhost); ver `missing` na resposta. Use a conexão manual ou configure o `.env` e reinicie a API |
 | `POST /oauth/start` → `503 META_OAUTH_NOT_CONFIGURED` | mesma causa acima (API sem env de OAuth ou redirect ausente/inválido em produção) |
 | Retorno `?oauth=error&reason=invalid_state` | `state` expirado (`META_OAUTH_STATE_TTL_MS`), adulterado, `JWT_KEY` diferente entre start e callback (instâncias com segredos distintos), **cookie `comentou_oauth_nonce` ausente** (outro navegador, cookie bloqueado, front/API cross-site) ou nonce divergente. Refazer a conexão no mesmo navegador; em produção garantir front/API same-site e HTTPS |
 | `Set-Cookie` do nonce não aparece no navegador após `POST /oauth/start` | CORS sem `credentials: true` na API, front sem `credentials: 'include'`, ou front/API em sites diferentes bloqueando cookie `SameSite=Lax`. Conferir `server.ts`/`cors.ts` e `FRONT/src/lib/api.ts` |

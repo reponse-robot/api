@@ -243,8 +243,8 @@ Campos de plano: `code`, `name`, `tagline`, `priceMonthly`, `monthlyQuota`, `max
 
 | Método | Rota | Descrição |
 | --- | --- | --- |
-| GET | `/webhooks/meta` | verificação `hub.mode`, `hub.verify_token`, `hub.challenge` |
-| POST | `/webhooks/meta` | recebe eventos da Meta (assinatura `x-hub-signature-256`), enfileira na fila FIFO |
+| GET | `/social-accounts/webhooks/meta` | verificação `hub.mode`, `hub.verify_token`, `hub.challenge` (token em `META_WEBHOOK_VERIFY_TOKEN`, alias `META_VERIFY_TOKEN`). URL pública: `PUBLIC_API_URL` + este caminho; alias legado `/webhooks/meta` |
+| POST | `/social-accounts/webhooks/meta` | recebe eventos da Meta (assinatura `x-hub-signature-256`), enfileira na fila FIFO (mesmo router no alias legado `/webhooks/meta`) |
 | POST | `/webhooks/payments/:provider` | webhook normalizado de pagamento (`x-webhook-secret` ou `secret` no corpo); claim atômico por `processingAt`, duplicata processada → `{ duplicate: true }`, evento mais antigo que o último aplicado é ignorado (`stale: true`) |
 | GET | `/webhooks/payments/events` | admin; últimos eventos de pagamento para diagnóstico |
 

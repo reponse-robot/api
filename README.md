@@ -56,7 +56,7 @@ simulados e toda a fila pode ser testada localmente.
 - `/plan` — acesso efetivo, recursos e expiração de assinaturas
 - `/export` — capabilities e exportação completa (`exportData`)
 - `/notifications` — resumo semanal + cron
-- `/webhooks/meta` — webhook oficial da Meta (comentários → fila FIFO)
+- `/social-accounts/webhooks/meta` — webhook oficial da Meta (comentários → fila FIFO)
 - `/webhooks/payments/:provider` — webhook normalizado de pagamento
 
 Detalhes em [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md).
@@ -121,10 +121,16 @@ O fluxo de revisão está em `../docs/REVISAO_CODIGO.md`.
   desabilita o botão) e o modo manual “Conexão manual (avançado)” continua funcionando.
 - Com `META_LOGIN_CONFIG_ID` (Login for Business) o diálogo usa `config_id`; sem ele, usa
   `META_OAUTH_SCOPES` (fallback documentado em `.env.example`).
-- `META_REDIRECT_URI` precisa ser idêntico ao cadastrado no app da Meta (padrão em dev:
-  `http://localhost:2222/api/v1/social-accounts/oauth/callback`). Em `PRODUCTION`, sem
-  `META_REDIRECT_URI` e sem `API_PUBLIC_URL`, o redirect fica vazio e o OAuth fica desabilitado
-  (nunca cai em localhost).
+- `PUBLIC_API_URL` é a base pública HTTPS da API (mesmo padrão do `../automatize/api`; em dev,
+  a URL do túnel/redirecionador; alias legado `API_PUBLIC_URL`). O `META_OAUTH_REDIRECT_URI`
+  padrão é `PUBLIC_API_URL + /api/v1/social-accounts/oauth/callback` (alias legado
+  `META_REDIRECT_URI`); em dev sem ambos, `http://localhost:2222/api/v1/social-accounts/oauth/callback`.
+  Em `PRODUCTION`, sem `META_OAUTH_REDIRECT_URI` e sem `PUBLIC_API_URL`, o redirect fica vazio e o
+  OAuth fica desabilitado (nunca cai em localhost).
+- O webhook da Meta é uma URL **separada** do callback OAuth:
+  `PUBLIC_API_URL + /api/v1/social-accounts/webhooks/meta` (padrão do monorepo; o alias legado
+  `/api/v1/webhooks/meta` continua respondendo), com `META_WEBHOOK_VERIFY_TOKEN` (alias legado
+  `META_VERIFY_TOKEN`).
 - O `start` grava cookie `HttpOnly; SameSite=Lax` com o nonce do state; o callback exige state +
   cookie e sempre apaga o cookie. O front usa `credentials: 'include'` e o CORS da API
   `credentials: true`. O `complete` usa lock por usuário (`tb_userLocks`) e rollback atômico

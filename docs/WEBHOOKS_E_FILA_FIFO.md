@@ -12,13 +12,16 @@ referência `docs/implementa_o_webhook_mongoose_e_fila_fifo.md` na raiz do proje
 
 ## 1. Webhook da Meta
 
-### 1.1 Verificação (`GET /webhooks/meta`)
+> Caminho principal (padrão do `../automatize/api`): `/api/v1/social-accounts/webhooks/meta`.
+> O alias legado `/api/v1/webhooks/meta` continua respondendo ao mesmo router.
+
+### 1.1 Verificação (`GET /social-accounts/webhooks/meta`)
 
 A Meta envia `hub.mode=subscribe`, `hub.verify_token` e `hub.challenge`. A API compara o token
-com `META_VERIFY_TOKEN` em tempo constante (`safeEqual`) e responde `200 text/plain` com o
+com `META_WEBHOOK_VERIFY_TOKEN` em tempo constante (`safeEqual`) e responde `200 text/plain` com o
 challenge; caso contrário `403`.
 
-### 1.2 Recebimento (`POST /webhooks/meta`)
+### 1.2 Recebimento (`POST /social-accounts/webhooks/meta`)
 
 Arquivo: `src/modules/webhooks/metaWebhookController.ts` + `src/helpers/signature.ts`.
 
@@ -229,7 +232,7 @@ normalizado para o formato canônico:
    desenvolvimento os envios são simulados e retornam IDs `sim-reply-*` / `sim-dm-*`. Em
    produção não há simulação: token ilegível/inválido falha explicitamente.
 3. Crie uma automação ativa com keyword e templates.
-4. Envie um evento para `POST /api/v1/webhooks/meta`:
+4. Envie um evento para `POST /api/v1/social-accounts/webhooks/meta`:
 
 ```json
 {

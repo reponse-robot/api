@@ -116,6 +116,11 @@ if (!isServerless) {
 
       app.listen(env.PORT, () => {
         console.log(`🚀 Comentou API em http://localhost:${env.PORT}/api/v1`)
+        const metaBase = env.PUBLIC_API_URL
+        console.log(`[Meta] OAuth callback: ${env.META_REDIRECT_URI || '(não configurado)'}`)
+        console.log(
+          `[Meta] Webhook: ${metaBase ? `${metaBase}${env.META_WEBHOOK_PATH}` : `${env.META_WEBHOOK_PATH} (defina PUBLIC_API_URL)`}`,
+        )
       })
     })
     .catch(() => {

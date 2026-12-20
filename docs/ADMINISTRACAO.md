@@ -349,8 +349,8 @@ eventos para diagnóstico.
 
 ### Webhook da Meta (comentários)
 
-`GET /webhooks/meta` faz a verificação `hub.challenge` com `META_VERIFY_TOKEN`.
-`POST /webhooks/meta` valida `x-hub-signature-256` com `META_APP_SECRET` sobre o corpo bruto
+`GET /social-accounts/webhooks/meta` faz a verificação `hub.challenge` com `META_WEBHOOK_VERIFY_TOKEN`.
+`POST /social-accounts/webhooks/meta` valida `x-hub-signature-256` com `META_APP_SECRET` sobre o corpo bruto
 (`req.rawBody`), aceita `object` `instagram` ou `page`, ignora outros objetos com 200 e
 enfileira cada mudança dos campos `comments`, `feed` e `mentions` em `tb_webhookQueue` com
 idempotência por `externalEventId` (`${platform}:${eventId}`). O processamento é feito pela
@@ -440,7 +440,7 @@ LGPD e não depende do recurso de exportação.
 - `migrateUserTypes()` converte o antigo `role` em `type` (`admin`/`user`) e remove `role`.
 - `expireOverdueSubscriptions()` roda no boot e a cada 24h em servidor fixo; em serverless, use
   `POST /plan/expire-cron` (cron) com `PAYMENT_WEBHOOK_SECRET`.
-- `PAYMENT_WEBHOOK_SECRET`, `META_APP_SECRET`, `META_VERIFY_TOKEN`, `TOKEN_ENCRYPTION_KEY` e
+- `PAYMENT_WEBHOOK_SECRET`, `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN`, `TOKEN_ENCRYPTION_KEY` e
   `CRON_SECRET` devem ser definidos em produção.
 - O dono (`ADMIN_EMAILS`, padrão `pedroorf@gmail.com`) fica no `pro` com `manualAccess=true`,
   tipo admin e `planSource=admin`.

@@ -96,7 +96,7 @@ Todas as rotas usam o envelope definido em `helpers/http.ts`:
 4. `router.ts` monta os módulos em `/api/v1`:
    `/auth`, `/users`, `/social-accounts`, `/automations`, `/links`, `/activity`, `/dashboard`,
    `/queue`, `/catalog`, `/orders`, `/plan`, `/export`, `/notifications`,
-   `/webhooks/payments`, `/webhooks/meta` e o redirect público `/r/:slug`.
+   `/webhooks/payments`, `/social-accounts/webhooks/meta` e o redirect público `/r/:slug`.
 5. Rotas protegidas passam por `authMiddleware` (JWT + releitura do usuário no banco), depois
    `requirePlanResource(...)` quando aplicável e, nas rotas de gestão, `requireAdmin`.
 6. Controllers devolvem `sendData`/`sendError`.

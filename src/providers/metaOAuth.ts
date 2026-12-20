@@ -100,7 +100,7 @@ export function getMetaOAuthStatus(
   if (!config.appId) missing.push('META_APP_ID')
   if (!config.appSecret) missing.push('META_APP_SECRET')
   if (!config.redirectUri || !isValidOAuthRedirectUri(config.redirectUri, { production })) {
-    missing.push('META_REDIRECT_URI')
+    missing.push('META_OAUTH_REDIRECT_URI')
   }
   if (!config.configId && !config.scopes) missing.push('META_LOGIN_CONFIG_ID/META_OAUTH_SCOPES')
   return { enabled: missing.length === 0, hasConfigId: Boolean(config.configId), missing }

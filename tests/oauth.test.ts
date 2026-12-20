@@ -536,7 +536,7 @@ test('isValidOAuthRedirectUri e status exigem HTTPS válido em produção', asyn
   for (const redirectUri of ['', 'http://localhost:2222/cb']) {
     const status = getMetaOAuthStatus({ ...base, redirectUri }, { production: true })
     assert.equal(status.enabled, false)
-    assert.deepEqual(status.missing, ['META_REDIRECT_URI'])
+    assert.deepEqual(status.missing, ['META_OAUTH_REDIRECT_URI'])
   }
   // Em desenvolvimento, localhost HTTP é aceito.
   assert.equal(

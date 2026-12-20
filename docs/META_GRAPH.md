@@ -2,7 +2,7 @@
 
 O Comentou usa **somente APIs oficiais da Meta**:
 
-- **Webhooks** (`/webhooks/meta`) para receber comentários e menções de contas Instagram
+- **Webhooks** (`/social-accounts/webhooks/meta`) para receber comentários e menções de contas Instagram
   Professional e Páginas do Facebook.
 - **Graph API** (`https://graph.facebook.com/<versão>`) para responder comentários em público
   e enviar a DM privada (private reply).
@@ -93,12 +93,12 @@ Review e variáveis) está em [`META_OAUTH.md`](META_OAUTH.md). Resumo:
    Professional e Páginas do Facebook (+ Messenger opcional) e o produto Facebook Login for
    Business.
 2. Configurar a URL de callback `https://<API>/api/v1/social-accounts/oauth/callback`
-   (`META_REDIRECT_URI`, HTTPS obrigatório em produção — sem redirect válido o OAuth fica
+   (`META_OAUTH_REDIRECT_URI`, HTTPS obrigatório em produção — sem redirect válido o OAuth fica
    indisponível e nunca cai em localhost) e o Configuration ID (`META_LOGIN_CONFIG_ID`) ou os
    escopos de fallback (`META_OAUTH_SCOPES`).
 3. Copiar App ID e App Secret para `META_APP_ID` e `META_APP_SECRET` (`META_APP_SECRET` também
    valida `x-hub-signature-256`).
-4. Configurar o webhook `https://<API>/api/v1/webhooks/meta` com o mesmo `META_VERIFY_TOKEN` e
+4. Configurar o webhook `https://<API>/api/v1/social-accounts/webhooks/meta` com o mesmo `META_WEBHOOK_VERIFY_TOKEN` e
    assinar os campos `comments`, `feed` e `mentions`.
 5. O usuário conecta as contas pelo botão **“Conectar com Instagram/Facebook”** em `/contas`
    (OAuth oficial — ver [`META_OAUTH.md`](META_OAUTH.md)); o modo **“Conexão manual

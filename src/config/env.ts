@@ -14,24 +14,30 @@ function int(value: string | undefined, fallback: number): number {
 
 const SMTP_PORT = int(process.env['SMTP_PORT'], 587)
 const PORT = int(process.env['PORT'], 2222)
-const API_PUBLIC_URL = (process.env['API_PUBLIC_URL'] || '').replace(/\/+$/, '')
+// Padrão do monorepo (../automatize/api): PUBLIC_API_URL é a base pública HTTPS
+// da API (em dev, a URL do túnel/redirecionador). API_PUBLIC_URL é aceito como
+// alias legado.
+const PUBLIC_API_URL = (process.env['PUBLIC_API_URL'] || process.env['API_PUBLIC_URL'] || '').replace(/\/+$/, '')
+const META_WEBHOOK_PATH = '/api/v1/social-accounts/webhooks/meta'
+const META_OAUTH_CALLBACK_PATH = '/api/v1/social-accounts/oauth/callback'
 
 // Escopos padrão do OAuth da Meta quando não há `META_LOGIN_CONFIG_ID`
 // (Login for Business / Unified Login com config_id tem prioridade).
 const META_OAUTH_SCOPES_DEFAULT =
   'pages_show_list,pages_read_engagement,pages_manage_engagement,pages_messaging,instagram_basic,instagram_manage_comments,instagram_manage_messages,business_management'
 
-// Redirect URI do OAuth: prefira definir META_REDIRECT_URI explicitamente (o
-// valor precisa ser idêntico ao cadastrado no app da Meta). Sem ela, deriva de
-// API_PUBLIC_URL ou aponta para a API local em desenvolvimento. Em PRODUCTION
-// nunca cai em localhost: sem URL explícita/API_PUBLIC_URL fica vazio e o
-// OAuth fica indisponível até ser configurado corretamente.
+// Redirect URI do OAuth: prefira definir META_OAUTH_REDIRECT_URI explicitamente
+// (o valor precisa ser idêntico ao cadastrado no app da Meta). Sem ela, deriva
+// de PUBLIC_API_URL; em desenvolvimento, sem PUBLIC_API_URL, aponta para a API
+// local. Em PRODUCTION nunca cai em localhost: sem URL explícita/PUBLIC_API_URL
+// fica vazio e o OAuth fica indisponível até ser configurado corretamente.
+// META_REDIRECT_URI é aceito como alias legado.
 function defaultMetaRedirectUri(): string {
-  const explicit = (process.env['META_REDIRECT_URI'] || '').trim()
+  const explicit = (process.env['META_OAUTH_REDIRECT_URI'] || process.env['META_REDIRECT_URI'] || '').trim()
   if (explicit) return explicit
-  if (API_PUBLIC_URL) return `${API_PUBLIC_URL}/api/v1/social-accounts/oauth/callback`
+  if (PUBLIC_API_URL) return `${PUBLIC_API_URL}${META_OAUTH_CALLBACK_PATH}`
   if ((process.env['ENVIRONMENT'] || 'DEVELOP') === 'PRODUCTION') return ''
-  return `http://localhost:${PORT}/api/v1/social-accounts/oauth/callback`
+  return `http://localhost:${PORT}${META_OAUTH_CALLBACK_PATH}`
 }
 
 // Saltos de proxy confiados pelo Express (`trust proxy`). Em Vercel/atrás de um
@@ -58,11 +64,17 @@ export const env = {
   APP_URL: process.env['FRONT_URL'] || process.env['APP_URL'] || 'http://localhost:5173',
   CORS_ORIGINS: process.env['CORS_ORIGINS'] || process.env['FRONT_URL'] || '',
 
+  // Base pública HTTPS da API (sem barra final). Usada para derivar o redirect
+  // do OAuth, a URL do webhook (diagnóstico) e o domínio de links curtos.
+  PUBLIC_API_URL,
+  META_WEBHOOK_PATH,
+  META_OAUTH_CALLBACK_PATH,
+
   // Domínio curto usado nos links de rastreamento (/r/:slug). Por padrão
   // aponta para a própria API; em produção use um subdomínio apontando para a API.
   SHORT_DOMAIN: (
     process.env['SHORT_DOMAIN'] ||
-    process.env['API_PUBLIC_URL'] ||
+    PUBLIC_API_URL ||
     `http://localhost:${int(process.env['PORT'], 2222)}`
   ).replace(/\/$/, ''),
   // Sal usado para gerar o hash do IP nos cliques (nunca guardamos o IP puro).
@@ -74,7 +86,9 @@ export const env = {
   // Meta (Instagram/Facebook) — webhook oficial e Graph API.
   META_APP_ID: process.env['META_APP_ID'] || '',
   META_APP_SECRET: process.env['META_APP_SECRET'] || '',
-  META_VERIFY_TOKEN: process.env['META_VERIFY_TOKEN'] || '',
+  // Padrão do monorepo: META_WEBHOOK_VERIFY_TOKEN. META_VERIFY_TOKEN é alias legado.
+  META_VERIFY_TOKEN:
+    process.env['META_WEBHOOK_VERIFY_TOKEN'] || process.env['META_VERIFY_TOKEN'] || '',
   META_GRAPH_VERSION: process.env['META_GRAPH_VERSION'] || 'v21.0',
   META_GRAPH_BASE_URL: (process.env['META_GRAPH_BASE_URL'] || 'https://graph.facebook.com').replace(/\/$/, ''),
   META_GRAPH_ENABLED: bool(process.env['META_GRAPH_ENABLED'], true),

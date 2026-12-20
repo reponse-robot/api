@@ -25,6 +25,10 @@ router.get('/health', (_req, res) => {
 
 router.use('/auth', AuthRouter)
 router.use('/users', UserRouter)
+// Webhook da Meta no padrão do monorepo (../automatize/api): /<modulo>/webhooks/meta.
+// Montado ANTES de /social-accounts (que usa authMiddleware em todas as rotas).
+// O alias legado /webhooks/meta continua abaixo por compatibilidade.
+router.use('/social-accounts/webhooks/meta', MetaWebhookRouter)
 router.use('/social-accounts', SocialAccountRouter)
 router.use('/automations', AutomationRouter)
 router.use('/links', ShortLinkRouter)
