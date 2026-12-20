@@ -23,8 +23,9 @@ API/src/modules/payments/cakto/
   caktoPayload.ts            normalização (objeto/array V2), allowlist, extração, classificação de eventos, chave idempotente, datas
   caktoPlanResolver.ts       resolução oferta > produto; allowlist criador|pro|agencia
   caktoMappingRepository.ts  CRUD do catálogo local (tb_caktoMappings)
-  caktoEventRepository.ts    log/idempotência/claim (`processingAt`)/listagem/retry/exclusão/expurgo
-  caktoProcessor.ts          fila FIFO em memória + processamento, auto-provisionamento e efeitos de domínio
+  caktoEventRepository.ts    log/idempotência/claim (`processingAt` + `claimToken`)/listagem/retry/exclusão/expurgo
+  caktoProcessorCore.ts      núcleo testável (deps injetáveis): locks, claim, e-mail com timeout, efeitos de domínio, reconciliação
+  caktoProcessor.ts          fachada: fila FIFO em memória + deps reais (MongoDB/Mongoose, bcrypt, e-mail, locks)
   caktoRetention.ts          retenção dos logs (CAKTO_EVENTS_RETENTION_DAYS)
   caktoController.ts         webhook + rotas admin
   caktoAdminRouter.ts        rotas admin em /api/v1/payments/cakto
@@ -51,7 +52,7 @@ O log próprio de eventos Cakto (`tb_caktoEvents`) substitui a coleção genéri
 | Variável | Padrão | Uso |
 | --- | --- | --- |
 | `CAKTO_WEBHOOK_SECRET` | — | Segredo(s) do webhook (HMAC e `secret` do corpo). Vários webhooks = segredos separados por **vírgula**. **Sem ele o webhook responde 503.** Nunca é logado nem persistido. |
-| `CAKTO_ALLOW_BODY_SECRET` | `true` | Aceita o `secret` do corpo como fallback quando não há HMAC válido. |
+| `CAKTO_ALLOW_BODY_SECRET` | `true` em dev / `false` em `PRODUCTION` | Aceita o `secret` do corpo como fallback SOMENTE quando não há headers de assinatura. Se `X-Cakto-Signature`/`X-Cakto-Timestamp` forem enviados, a assinatura precisa ser válida (sem fallback). |
 | `CAKTO_WEBHOOK_TOLERANCE_SECONDS` | `300` | Tolerância do `X-Cakto-Timestamp` (anti-replay), faixa `30..900`. |
 | `CAKTO_WEBHOOK_URL` | — | URL pública usada em log/diagnóstico (opcional; padrão `PUBLIC_API_URL + /api/v1/payments/webhooks/cakto`). |
 | `CAKTO_EVENTS_RETENTION_DAYS` | `30` | Retenção dos logs do webhook em dias. `0` desliga o expurgo automático. |
@@ -139,9 +140,12 @@ const expected = crypto
   Timestamp ausente/inválido/fora da tolerância → `401`.
 - Comparação em tempo constante (`crypto.timingSafeEqual`) contra qualquer um dos segredos de
   `CAKTO_WEBHOOK_SECRET` (lista separada por vírgula).
-- Fallback opcional: o campo `secret` do corpo é comparado em tempo constante com os segredos
-  configurados quando `CAKTO_ALLOW_BODY_SECRET` não está desligado. O segredo **nunca** é logado,
-  persistido (nem no payload sanitizado) ou devolvido.
+- Fallback opcional (somente sem headers de assinatura): quando a requisição NÃO traz
+  `X-Cakto-Signature` nem `X-Cakto-Timestamp`, o campo `secret` do corpo é comparado em tempo
+  constante com os segredos configurados, se `CAKTO_ALLOW_BODY_SECRET` estiver ligado (default
+  `true` em dev, `false` em `PRODUCTION`). Se qualquer header de assinatura estiver presente e o
+  HMAC falhar (inválido/expirado/versão desconhecida), a resposta é `401` e o fallback NÃO é
+  usado. O segredo **nunca** é logado, persistido (nem no payload sanitizado) ou devolvido.
 - Sem `CAKTO_WEBHOOK_SECRET`: `503 PROVIDER_UNAVAILABLE` (fail-closed, também em desenvolvimento).
 - Falha de autenticação: `401 AUTHENTICATION_REQUIRED`. JSON inválido/corpo vazio/sem
   `event`/`data`: `400 VALIDATION_ERROR`.
@@ -173,11 +177,20 @@ Campos extraídos (`caktoPayload.ts`): `orderId` (`data.id` ou `data.order.id`),
 (`data.subscription.id`), `currentPeriodEnd` (`data.subscription.next_payment_date` ou
 `data.next_payment_date`), `eventAt` (ver abaixo).
 
-`eventAt` por evento: `refund` usa `refundedAt`; `chargeback` usa `chargedbackAt`;
-`subscription_canceled`/`subscription_paused` usam `subscription.canceledAt`/`canceledAt`;
-demais usam `createdAt`/`created_at`/`paidAt`/`next_payment_date`. Datas futuras (relógio do
-provedor adiantado) são limitadas ao "agora". Um evento mais antigo que `lastEventAt` da
-assinatura não sobrescreve o estado (`IGNORED / stale-event`).
+`eventAt` deriva SOMENTE de campos de **ocorrência** do evento (nunca de `createdAt` em eventos
+de assinatura, que é a criação da assinatura e pode ser anterior à última renovação):
+
+- `refund` → `refundedAt` (fallback `updatedAt`);
+- `chargeback` → `chargedbackAt` (fallback `updatedAt`);
+- `subscription_canceled`/`subscription_paused` → `subscription.canceledAt`/`canceledAt`/`updatedAt`;
+- `subscription_late`/`subscription_renewal_refused` → `updatedAt`;
+- `subscription_created`/`subscription_renewed`/`subscription_late_recovered` → `paidAt`/`updatedAt`;
+- `purchase_approved` → `paidAt`/`updatedAt`/`createdAt`/`created_at`.
+
+Sem campo de ocorrência, o processador cai em `receivedAt`/agora com `hasExplicitEventTime=false`
+e **não aplica** o teste de stale. Datas futuras (relógio do provedor adiantado) são limitadas ao
+"agora". Quando há timestamp explícito e ele é mais antigo que `lastEventAt` da assinatura, o
+estado não é sobrescrito (`IGNORED / stale-event`).
 
 ### 4.4 Eventos → ação
 
@@ -223,8 +236,11 @@ A Cakto não envia id de evento; a chave `providerEventKey` (índice único) é 
 
 `createIfAbsent` é insert-first (`create` + catch `E11000`): duplicata responde `200` com
 `duplicates` incrementado e **não** reprocessa. No processamento, `claimForProcessing` usa reserva
-atômica (`processingAt` com lease de 60s) para impedir aplicação concorrente; "Reprocessar" usa o
-mesmo claim e é idempotente.
+atômica (`processingAt` com lease de 60s) + `claimToken` único por claim. O worker confere
+`ownsClaim(evento, token)` DEPOIS de obter o lock e ANTES de qualquer efeito; `markResult(id,
+token, ...)` filtra pelo token e vira no-op (retorna null) se o claim foi tomado/expirado — um
+worker antigo nunca sobrescreve o status terminal nem registra log de "processado". "Reprocessar"
+usa o mesmo claim e é idempotente (eventos `PROCESSED`/`IGNORED` continuam bloqueados no retry).
 
 ## 5. Resolução de plano (catálogo local)
 
@@ -260,18 +276,37 @@ gratuito da plataforma, mas nunca é concedido por webhook.
 ## 6. Processamento, fila e serverless
 
 - O webhook registra os eventos (`status=RECEIVED`), enfileira os novos na fila FIFO em memória
-  (`CaktoProcessor.enqueueMany`) e responde `200` com `{ received, created, duplicates }`.
+  (`CaktoProcessor.enqueueMany`) e responde `200` com `{ received, created, duplicates }`. Em
+  lote (Webhook V2), se a persistência falhar no item k, os IDs dos itens anteriores já criados
+  são enfileirados antes da resposta `500` (não ficam `RECEIVED` sem processamento).
 - Em servidor fixo: a fila drena em background (1 evento por vez); no boot há `sweep` de eventos
   `RECEIVED` e a cada 15 minutos outro sweep; o expurgo de retenção roda no boot e 1×/dia.
 - Em serverless (`VERCEL`/`AWS_LAMBDA_FUNCTION_NAME`): após registrar, o handler aguarda a fila
-  drenar por até 5s (para o processamento concluir antes do congelamento). O que ficar `RECEIVED`
+  drenar por até 5s (para o processamento concluir antes do congelamento), o que cobre o
+  processamento e o envio de credenciais aguardado com timeout de até 4s. O que ficar `RECEIVED`
   pode ser processado pelo endpoint admin `POST /api/v1/payments/cakto/process` (botão
   **Processar pendentes**) ou pelo **Reprocessar** do evento. Existe também
   `GET /api/v1/payments/cakto/status` com contadores e configuração (sem segredos).
-- O processamento de um evento: claim atômico → resolve ação/plano → aplica efeito no domínio →
-  grava `status` terminal (`PROCESSED` / `IGNORED` / `FAILED`), `lastError` (motivo em falhas e
-  ignorados), `planCode` (quando resolvido), `processedAt` (nulo em `FAILED`), incrementa
-  `attempts` no claim e registra log `[Cakto] ...`/aviso interno (`notifyAdmin`).
+- O processamento de um evento: claim atômico com `claimToken` → lock por comprador
+  (`cakto:email:<email>` em `tb_userLocks`, TTL 15s; se ocupado → `FAILED / user-lock-busy`
+  reprocessável, sem efeitos) → `ownsClaim` (se não for dono → no-op, sem efeitos/gravação) →
+  resolve ação/plano → aplica efeito no domínio → grava `status` terminal (`PROCESSED` /
+  `IGNORED` / `FAILED`) filtrando pelo token, `lastError` (motivo em falhas e ignorados),
+  `planCode` (quando resolvido), `processedAt` (nulo em `FAILED`), incrementa `attempts` no claim
+  e registra log `[Cakto] ...`/aviso interno (`notifyAdmin`).
+- **Concorrência e ordem:** o lock por e-mail serializa ativação/cancelamento/inadimplência/
+  revogação do mesmo comprador (inclusive antes de a conta existir), impedindo duas assinaturas
+  duplicadas em ativações concorrentes. Cancelamento/inadimplência/revogação que chegam antes do
+  provisionamento ficam `FAILED` reprocessáveis (`user-not-found`, `subscription-not-found` ou
+  `email-missing`); `GET/POST` de retry, `process` e `sweep` aplicam depois. Ao final de uma
+  ativação, o processador consulta eventos de ciclo de vida pendentes (`RECEIVED`/`FAILED`) do
+  mesmo e-mail ou pedido (`findPendingLifecycleEventIds`) e devolve `followUpIds`, que a fachada
+  reenfileira/processa após a ativação — assim um estorno/cancelamento que chegou antes não deixa
+  a conta paga indevidamente.
+- **E-mail de credenciais (auto-provisionamento):** o envio é aguardado dentro do processamento
+  com timeout curto de 4s (`Promise.race`); timeout/erro apenas registra log/status e **não**
+  falha a ativação. Como o processamento só conclui `PROCESSED` depois disso, o `whenIdle` do
+  webhook/serverless e o `process`/`retry` do admin também aguardam o envio (ou o timeout).
 - **Efeitos no domínio** (reaproveitando `tb_users`, `tb_plans`, `tb_subscriptions`):
   - **Ativação/renovação:** valida plano pago ativo; se o e-mail não tem conta, cria usuário
     `active`, `emailVerified=true`, `plan=<plano do mapeamento>`, `manualAccess=false`,
@@ -281,15 +316,21 @@ gratuito da plataforma, mas nunca é concedido por webhook.
     `cancelAtPeriodEnd=false`, `lastEventAt=eventAt`. Usuário não-admin recebe `plan`,
     `manualAccess=false`, `planSource='webhook'`, `planUpdatedAt=now`. Admin tem a assinatura
     registrada, mas plano/acesso não mudam.
-  - **Cancelamento:** assinatura `canceled` + `cancelAtPeriodEnd=true`; plano permanece até o
-    vencimento; `planSource/planUpdatedAt` atualizados em não-admin.
-  - **Inadimplência:** assinatura existente `past_due`; plano mantido; sem revogação imediata.
-  - **Estorno/chargeback:** assinatura `canceled` (`cancelAtPeriodEnd=false`); usuário não-admin
-    sem `manualAccess` volta para `free` (`manualAccess=false`, `planSource='webhook'`). Admin é
-    preservado (`IGNORED / admin-preserved`) e `manualAccess=true` é preservado
-    (`IGNORED / manual-access-preserved`).
-  - **Ordenação:** `eventTime` mais antigo que `lastEventAt` da assinatura → `IGNORED / stale-event`.
-  - Comprador sem conta em cancelamento/revogação: `IGNORED / user-not-found` (nada a alterar).
+  - **Cancelamento:** exige conta e assinatura provisionadas (senão `FAILED / user-not-found` ou
+    `FAILED / subscription-not-found`, reprocessável); aplica `canceled` + `cancelAtPeriodEnd=true`;
+    plano permanece até o vencimento; `planSource/planUpdatedAt` atualizados em não-admin.
+  - **Inadimplência:** exige conta e assinatura (senão `FAILED` reprocessável); marca assinatura
+    `past_due` sem revogar o plano.
+  - **Estorno/chargeback:** admin é preservado (`IGNORED / admin-preserved`, intocado) e
+    `manualAccess=true` é preservado (`IGNORED / manual-access-preserved`); para usuário comum
+    exige assinatura provisionada (senão `FAILED / subscription-not-found`, reprocessável) e
+    então aplica assinatura `canceled` (`cancelAtPeriodEnd=false`) + downgrade para `free`
+    (`manualAccess=false`, `planSource='webhook'`).
+  - **Ordenação:** só com timestamp explícito de ocorrência; `eventTime` mais antigo que
+    `lastEventAt` → `IGNORED / stale-event`. Sem ocorrência explícita usa `receivedAt`/agora e não
+    aplica stale.
+  - **Claim perdido:** `ownsClaim` falso antes dos efeitos → no-op (`claimed:false`); `markResult`
+    com token divergente → no-op, sem sobrescrever status de outro worker.
 
 ## 7. Admin API (`/api/v1/payments/cakto`)
 
@@ -328,7 +369,9 @@ A aba exibe, além da fila FIFO:
 - **Eventos Cakto:** filtro por status (Recebido/Processado/Falha/Ignorado), busca (pedido,
   e-mail, produto, evento), paginação, linhas com status/evento/pedido/e-mail/produto/valor/plano/
   tentativas/erro/data, botão **Reprocessar** em `FAILED`/`RECEIVED`, **Ver payload** (detalhe
-  sanitizado), excluir e atualizar. Falhas de carregamento mostram erro com “Tentar novamente”.
+  sanitizado), excluir (com modal de confirmação antes de remover) e atualizar. O estado vazio de
+  mapeamentos só aparece depois de `isLoading`; falhas de carregamento mostram erro com “Tentar
+  novamente”.
 
 ## 9. Segurança e limitações/pendências
 
@@ -338,8 +381,9 @@ A aba exibe, além da fila FIFO:
   eventos sem efeito são ignorados e a revogação/renovação depende do evento autenticado. Se for
   necessário confirmar o pedido na API oficial da Cakto, isso deve ser adicionado como etapa
   fail-closed antes de conceder.
-- **Fallback `secret` do corpo:** habilitado por padrão por compatibilidade (`CAKTO_ALLOW_BODY_SECRET=true`).
-  Em produção, se todos os webhooks enviarem HMAC, recomenda-se desligar o fallback.
+- **Fallback `secret` do corpo:** controlável por `CAKTO_ALLOW_BODY_SECRET`; default `true` em
+  desenvolvimento e **`false` em `PRODUCTION`**. Quando há headers de assinatura na requisição, o
+  HMAC precisa ser válido (não há fallback para o corpo).
 - **Serverless:** o processamento em background não é garantido após a resposta; o handler aguarda
   a fila por até 5s e o admin tem `POST /process`/**Reprocessar** para pendências. Não há cron
   Cakto no `vercel.json` nesta entrega.
@@ -353,19 +397,23 @@ A aba exibe, além da fila FIFO:
 
 ## 10. Testes
 
-`API/tests/cakto.test.ts` cobre:
+`API/tests/cakto.test.ts` cobre HMAC (válido/inválido/expirado/versão/headers ausentes/múltiplos
+segredos), fallback `secret` do corpo (ligado/desligado, sem fallback quando há headers de
+assinatura), 503 sem segredo, payload objeto/array V2, allowlist LGPD, classificação/extração de
+eventos (incluindo `eventAt` só de campos de ocorrência), chave idempotente e resolução de plano
+(oferta > produto, só `criador`/`pro`/`agencia`).
 
-- HMAC válido, inválido, versão desconhecida, headers ausentes, timestamp expirado, múltiplos
-  segredos;
-- fallback `secret` do corpo (ligado/desligado), `secret` errado e sem segredo configurado → 503;
-- normalização de payload objeto e array (Webhook V2);
-- allowlist/sanitização: sem `secret`, documento, telefone, endereço ou cartão; preserva e-mail/
-  nome/produto/oferta/assinatura/valores;
-- classificação de todos os eventos (ativação/cancelamento/inadimplência/revogação/ignorados) e
-  extração de campos (incluindo `eventAt` específico de estorno);
-- chave idempotente estável (pedido, período, V2, sem orderId);
-- resolução de plano: oferta > produto, fallback produto, mapeamento ausente/inativo → null,
-  `free`/plano não permitido → null.
+`API/tests/caktoProcessor.test.ts` cobre o núcleo `CaktoProcessorCore` com repositórios/deps em
+memória (sem MongoDB real): ativação (criação de conta + assinatura + e-mail aguardado), renovação,
+cancelamento, inadimplência, refund/chargeback, `manualAccess` preservado, admin preservado,
+`stale-event` (com e sem timestamp explícito), retry idempotente, claim perdido (no-op sem efeitos
+e `markResult` com token errado sem sobrescrita), ausência de mapeamento + retry após mapear,
+lock ocupado/concorrência sem duplicar assinatura, timeout/falha de e-mail sem falhar ativação e
+reconciliação (`followUpIds`). A persistência real em MongoDB é exercitada apenas pela lógica de
+repositório (filtros/índices), coberta por typecheck/build e revisão; os testes de processador
+usam injeção de dependências conforme desenhado.
 
-`API/tests/gateway.test.ts` cobre o roteamento `/api* → API`/demais → front e a preservação de
-headers no gateway dev. Rode com `npm test` na API.
+`API/tests/gateway.test.ts` cobre o roteamento e os headers do gateway dev e um teste de
+integração com proxy HTTP real em portas efêmeras (encaminhamento `/api`, corpo cru,
+`Set-Cookie`, `Authorization`/`Cookie`, redirect `Location` e fallback para o front). Rode com
+`npm test` na API.

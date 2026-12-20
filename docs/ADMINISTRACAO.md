@@ -318,9 +318,10 @@ cliques, interações, períodos de uso/cota e pedidos. O front gera PDF/CSV/XLS
 
 - **Autenticação fail-closed:** HMAC-SHA256 `X-Cakto-Signature: v1=<hex>` sobre
   `${X-Cakto-Timestamp}.${corpoCru}` (tolerância `CAKTO_WEBHOOK_TOLERANCE_SECONDS`, default 300,
-  faixa 30–900) ou fallback pelo `secret` do corpo (`CAKTO_ALLOW_BODY_SECRET`, default `true`),
-  em tempo constante. Sem `CAKTO_WEBHOOK_SECRET` → `503`; assinatura/timestamp inválidos → `401`.
-  Segredo nunca é logado nem persistido.
+  faixa 30–900) ou fallback pelo `secret` do corpo somente sem headers de assinatura
+  (`CAKTO_ALLOW_BODY_SECRET`, default `true` em dev e `false` em `PRODUCTION`), em tempo
+  constante. Com headers presentes, HMAC inválido → `401` sem fallback. Sem
+  `CAKTO_WEBHOOK_SECRET` → `503`. Segredo nunca é logado nem persistido.
 - **Payload:** `{ event, data, secret? }`; `data` objeto ou array (Webhook V2 → 1 evento por
   pedido). Allowlist sanitizada (sem segredo, documento, telefone, endereço ou cartão) em
   `tb_caktoEvents`; idempotência por `providerEventKey` derivada (ex.: `event:orderId` ou

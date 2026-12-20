@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto'
 import tb_caktoEvents, {
   CAKTO_EVENT_STATUS,
   CAKTO_EVENT_STATUSES,
   type CaktoEventStatus,
   type ICaktoEvent,
 } from '../../../domains/schemas/tb_caktoEvents.ts'
+import { CAKTO_LIFECYCLE_EVENT_NAMES } from './caktoPayload.ts'
 
 // ============================================================================
 // Repositório do log/idempotência do webhook Cakto.
@@ -67,6 +69,7 @@ export default class CaktoEventRepository {
         lastError: null,
         planCode: null,
         processingAt: null,
+        claimToken: null,
         receivedAt: new Date(),
         processedAt: null,
       })
@@ -81,7 +84,7 @@ export default class CaktoEventRepository {
 
   static async getById(caktoEventId: string): Promise<ICaktoEvent | null> {
     if (!caktoEventId) return null
-    const doc = await tb_caktoEvents.findOne({ caktoEventId }).lean()
+    const doc = await tb_caktoEvents.findOne({ caktoEventId }).select('-claimToken').lean()
     return asEvent(doc)
   }
 
@@ -122,7 +125,7 @@ export default class CaktoEventRepository {
         .sort({ receivedAt: -1, _id: -1 })
         .skip(offset)
         .limit(limit)
-        .select('-payload -processingAt')
+        .select('-payload -processingAt -claimToken')
         .lean(),
       tb_caktoEvents.countDocuments(filter),
     ])
@@ -137,6 +140,7 @@ export default class CaktoEventRepository {
     if (!caktoEventId) return null
     const now = new Date()
     const staleBefore = new Date(now.getTime() - PROCESSING_LEASE_MS)
+    const claimToken = randomUUID()
     const claimed = await tb_caktoEvents
       .findOneAndUpdate(
         {
@@ -144,26 +148,83 @@ export default class CaktoEventRepository {
           status: { $in: [CAKTO_EVENT_STATUS.RECEIVED, CAKTO_EVENT_STATUS.FAILED] },
           $or: [{ processingAt: null }, { processingAt: { $lt: staleBefore } }],
         },
-        { $set: { processingAt: now }, $inc: { attempts: 1 } },
+        { $set: { processingAt: now, claimToken }, $inc: { attempts: 1 } },
         { new: true },
       )
       .lean()
     return asEvent(claimed)
   }
 
-  /** Grava o resultado final (PROCESSED/IGNORED/FAILED) e libera o claim. */
-  static async markResult(caktoEventId: string, input: CaktoEventResultInput): Promise<ICaktoEvent | null> {
+  /**
+   * O worker ainda é dono do claim? Exige token atual e lease não expirado.
+   * Deve ser checado antes de aplicar efeitos no domínio.
+   */
+  static async ownsClaim(caktoEventId: string, claimToken: string): Promise<boolean> {
+    if (!caktoEventId || !claimToken) return false
+    const staleBefore = new Date(Date.now() - PROCESSING_LEASE_MS)
+    const exists = await tb_caktoEvents.exists({
+      caktoEventId,
+      claimToken,
+      status: { $in: [CAKTO_EVENT_STATUS.RECEIVED, CAKTO_EVENT_STATUS.FAILED] },
+      processingAt: { $gte: staleBefore },
+    })
+    return Boolean(exists)
+  }
+
+  /**
+   * Grava o resultado final (PROCESSED/IGNORED/FAILED) SOMENTE se o token do
+   * claim ainda for do chamador. Retorna null (no-op) quando o claim foi
+   * perdido/expirado — nunca sobrescreve o resultado de outro worker.
+   */
+  static async markResult(
+    caktoEventId: string,
+    claimToken: string,
+    input: CaktoEventResultInput,
+  ): Promise<ICaktoEvent | null> {
+    if (!caktoEventId || !claimToken) return null
     const set: Record<string, unknown> = {
       status: input.status,
       lastError: input.lastError,
       processingAt: null,
+      claimToken: null,
       processedAt: input.status === CAKTO_EVENT_STATUS.FAILED ? null : new Date(),
     }
     if (typeof input.planCode === 'string' && input.planCode) set['planCode'] = input.planCode
     const updated = await tb_caktoEvents
-      .findOneAndUpdate({ caktoEventId }, { $set: set }, { new: true })
+      .findOneAndUpdate({ caktoEventId, claimToken }, { $set: set }, { new: true })
+      .select('-claimToken')
       .lean()
     return asEvent(updated)
+  }
+
+  /**
+   * Eventos de ciclo de vida (cancelamento/inadimplência/revogação) ainda não
+   * aplicados para o mesmo e-mail ou pedido. A ativação usa isso para
+   * re-enfileirar eventos que chegaram antes do provisionamento.
+   */
+  static async findPendingLifecycleEventIds(input: {
+    email: string | null
+    orderId: string | null
+    excludeId: string
+  }): Promise<string[]> {
+    const or: Record<string, unknown>[] = []
+    if (input.email) or.push({ email: input.email.trim().toLowerCase() })
+    if (input.orderId) or.push({ orderId: input.orderId })
+    if (or.length === 0) return []
+    const rows = await tb_caktoEvents
+      .find({
+        caktoEventId: { $ne: input.excludeId },
+        status: { $in: [CAKTO_EVENT_STATUS.RECEIVED, CAKTO_EVENT_STATUS.FAILED] },
+        event: { $in: [...CAKTO_LIFECYCLE_EVENT_NAMES] },
+        $or: or,
+      })
+      .sort({ receivedAt: 1 })
+      .limit(20)
+      .select({ caktoEventId: 1 })
+      .lean()
+    return rows
+      .map((row) => (row as { caktoEventId?: unknown }).caktoEventId)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0)
   }
 
   /** IDs aguardando processamento (RECEIVED), em ordem FIFO de chegada. */

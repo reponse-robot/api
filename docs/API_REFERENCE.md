@@ -245,13 +245,13 @@ Campos de plano: `code`, `name`, `tagline`, `priceMonthly`, `monthlyQuota`, `max
 | --- | --- | --- |
 | GET | `/social-accounts/webhooks/meta` | verificação `hub.mode`, `hub.verify_token`, `hub.challenge` (token em `META_WEBHOOK_VERIFY_TOKEN`). URL pública: `PUBLIC_API_URL` + este caminho |
 | POST | `/social-accounts/webhooks/meta` | recebe eventos da Meta (assinatura `x-hub-signature-256`), enfileira na fila FIFO |
-| POST | `/payments/webhooks/cakto` | webhook Cakto (público; corpo CRU; HMAC `X-Cakto-Signature`/`X-Cakto-Timestamp` ou fallback `secret` do corpo; sem `CAKTO_WEBHOOK_SECRET` → `503`; registra `tb_caktoEvents` e responde `{ received, created, duplicates }`) |
+| POST | `/payments/webhooks/cakto` | webhook Cakto (público; corpo CRU; HMAC `X-Cakto-Signature`/`X-Cakto-Timestamp` ou fallback `secret` do corpo — fallback só sem headers de assinatura e default `false` em `PRODUCTION`; sem `CAKTO_WEBHOOK_SECRET` → `503`; registra `tb_caktoEvents` e responde `{ received, created, duplicates }`; em lote, itens já criados são enfileirados mesmo se um item posterior falhar) |
 | GET | `/payments/webhooks/cakto` | health/diagnóstico público sem segredos (`{ provider, ok, configured, path }`) |
 | GET | `/payments/cakto/status` | admin; configuração/contadores sem segredos (`configured`, `webhookUrl`, `toleranceSeconds`, `retentionDays`, `counts`) |
 | POST | `/payments/cakto/process` | admin; processa eventos `RECEIVED` pendentes (`{ limit? }`) |
 | GET | `/payments/cakto/events?status=&event=&q=&limit=&offset=` | admin; lista paginada sem payload completo + `retentionDays` |
 | GET | `/payments/cakto/events/:id` | admin; evento completo com payload sanitizado |
-| POST | `/payments/cakto/events/:id/retry` | admin; reprocessa `FAILED`/`RECEIVED` (idempotente) |
+| POST | `/payments/cakto/events/:id/retry` | admin; reprocessa `FAILED`/`RECEIVED` (idempotente, claim com token; `PROCESSED`/`IGNORED` → `409`; eventos de ciclo de vida sem conta/assinatura ficam `FAILED` reprocessáveis) |
 | DELETE | `/payments/cakto/events/:id` | admin; remove o log do evento |
 | POST | `/payments/cakto/events/delete` | admin; exclusão em massa (`ids`, filtros, `olderThanDays` ou `all=true`) |
 | GET | `/payments/cakto/mappings` | admin; `{ mappings, plans }` (planos pagos ativos `criador`/`pro`/`agencia`) |

@@ -144,11 +144,11 @@ export default class CaktoController {
     let duplicates = 0
     const createdIds: string[] = []
 
-    for (const item of events) {
-      const info = extractCaktoEventInfo(item.event, item.data)
-      const payload = allowlistCaktoPayload(item.data)
-      const providerEventKey = buildCaktoEventKey(item.event, item.data)
-      try {
+    try {
+      for (const item of events) {
+        const info = extractCaktoEventInfo(item.event, item.data)
+        const payload = allowlistCaktoPayload(item.data)
+        const providerEventKey = buildCaktoEventKey(item.event, item.data)
         const result = await CaktoEventRepository.createIfAbsent({
           providerEventKey,
           event: item.event,
@@ -167,13 +167,16 @@ export default class CaktoController {
         } else {
           duplicates += 1
         }
-      } catch (error) {
-        console.error(
-          '[Cakto] falha ao registrar evento:',
-          error instanceof Error ? error.message : String(error),
-        )
-        return sendError(res, 500, 'Falha ao registrar evento Cakto.', { code: 'INTERNAL_ERROR' })
       }
+    } catch (error) {
+      console.error(
+        '[Cakto] falha ao registrar evento:',
+        error instanceof Error ? error.message : String(error),
+      )
+      // Lote parcial: enfileira os IDs já criados antes de responder 500 para
+      // não deixá-los RECEIVED sem processamento (especialmente serverless).
+      CaktoProcessor.enqueueMany(createdIds)
+      return sendError(res, 500, 'Falha ao registrar evento Cakto.', { code: 'INTERNAL_ERROR' })
     }
 
     // Processamento em background (fila em memória FIFO). Em serverless o

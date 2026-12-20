@@ -59,9 +59,12 @@
   `${X-Cakto-Timestamp}.${corpoCru}` (corpo lido com `express.raw` antes do `express.json`),
   tolerância anti-replay configurável (`CAKTO_WEBHOOK_TOLERANCE_SECONDS`, default 300, faixa
   30–900), comparação em tempo constante contra um ou vários segredos (`CAKTO_WEBHOOK_SECRET`,
-  separados por vírgula) e fallback opcional pelo `secret` do corpo (`CAKTO_ALLOW_BODY_SECRET`,
-  default `true`). O segredo nunca é logado nem persistido; apenas um hash de diagnóstico fica
-  disponível. A rota tem limiter dedicado (1000 req/min) e montagem antes do `express.json()`.
+  separados por vírgula) e fallback opcional pelo `secret` do corpo somente quando não há headers
+  de assinatura (`CAKTO_ALLOW_BODY_SECRET`, default `true` em dev e `false` em `PRODUCTION`); com
+  headers presentes o HMAC precisa ser válido. O segredo nunca é logado nem persistido; apenas um
+  hash de diagnóstico fica disponível. A rota tem limiter dedicado (1000 req/min) e montagem antes
+  do `express.json()`. O processamento usa `claimToken` por claim (worker antigo não sobrescreve
+  resultado) e lock por comprador (`tb_userLocks`) para serializar ativação/ciclo de vida.
 - **LGPD no webhook Cakto:** o payload persistido é uma allowlist (sem `secret`, documento,
   telefone, endereço, nascimento ou blocos de cartão/meio de pagamento). Retenção padrão de 30
   dias (`CAKTO_EVENTS_RETENTION_DAYS`, `0` desliga), além de exclusão manual pelo admin.

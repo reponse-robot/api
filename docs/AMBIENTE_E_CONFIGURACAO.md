@@ -142,7 +142,7 @@ sobre `product.id` — o plano nunca vem de variáveis de ambiente por produto.
 | Variável | Padrão | Descrição |
 | --- | --- | --- |
 | `CAKTO_WEBHOOK_SECRET` | — | segredo(s) do webhook (HMAC `X-Cakto-Signature` e fallback `secret` do corpo). Vários webhooks = separados por vírgula. **Sem ele o webhook responde 503.** |
-| `CAKTO_ALLOW_BODY_SECRET` | `true` | aceita o `secret` do corpo como fallback quando não há HMAC válido |
+| `CAKTO_ALLOW_BODY_SECRET` | `true` em dev / `false` em `PRODUCTION` | aceita o `secret` do corpo como fallback somente quando NÃO há headers de assinatura; com `X-Cakto-Signature`/`X-Cakto-Timestamp` presentes o HMAC precisa ser válido |
 | `CAKTO_WEBHOOK_TOLERANCE_SECONDS` | `300` | tolerância do `X-Cakto-Timestamp` (faixa 30–900) |
 | `CAKTO_WEBHOOK_URL` | — | URL pública do webhook para log/diagnóstico (opcional; padrão `PUBLIC_API_URL + /api/v1/payments/webhooks/cakto`) |
 | `CAKTO_EVENTS_RETENTION_DAYS` | `30` | retenção dos logs do webhook em dias (`0` desliga o expurgo) |
@@ -202,7 +202,7 @@ QUEUE_WORKER_ENABLED=true
 - [ ] `META_OAUTH_REDIRECT_URI` explícito e **HTTPS** (`https://<API>/api/v1/social-accounts/oauth/callback`), idêntico ao app da Meta (sem ele e sem `PUBLIC_API_URL` o OAuth fica desabilitado em produção)
 - [ ] Front e API no mesmo site (ex.: `comentou.app.br` + `api.comentou.app.br`) para o cookie `SameSite=Lax` do OAuth; CORS com `credentials: true` e front com `credentials: 'include'` (já no código)
 - [ ] `META_LOGIN_CONFIG_ID` do Login for Business (ou `META_OAUTH_SCOPES` revisados)
-- [ ] `CAKTO_WEBHOOK_SECRET` configurado e URL do webhook cadastrada no painel da Cakto; `CAKTO_ALLOW_BODY_SECRET=false` se todos os webhooks usarem HMAC
+- [ ] `CAKTO_WEBHOOK_SECRET` configurado e URL do webhook cadastrada no painel da Cakto (em `PRODUCTION` o fallback body secret já fica desligado por padrão; use `CAKTO_ALLOW_BODY_SECRET=true` apenas se necessário)
 - [ ] Mapeamentos produto/oferta → plano (`criador`/`pro`/`agencia`) cadastrados no admin
 - [ ] `CRON_SECRET` (e, se usar `PAYMENT_WEBHOOK_SECRET` para crons, defina-o também)
 - [ ] `FRONT_URL=https://comentou.app.br` (nunca localhost)

@@ -171,8 +171,11 @@ e limiter dedicado (1000 req/min). `GET` no mesmo caminho devolve health/diagnó
 - **Autenticação fail-closed:** sem `CAKTO_WEBHOOK_SECRET` → `503`; HMAC-SHA256
   `X-Cakto-Signature: v1=<hex>` sobre `${X-Cakto-Timestamp}.${corpoCru}` (tolerância
   `CAKTO_WEBHOOK_TOLERANCE_SECONDS`, default 300, faixa 30–900; timestamp ausente/fora → `401`),
-  com fallback opcional pelo `secret` do corpo (`CAKTO_ALLOW_BODY_SECRET`, default `true`),
-  comparação em tempo constante e segredo nunca logado/persistido.
+  com fallback opcional pelo `secret` do corpo somente sem headers de assinatura
+  (`CAKTO_ALLOW_BODY_SECRET`, default `true` em dev e `false` em `PRODUCTION`), comparação em
+  tempo constante e segredo nunca logado/persistido. Com headers presentes o HMAC precisa ser
+  válido (sem fallback). Processamento com lock por e-mail e `claimToken` (ver
+  `INTEGRACAO_CAKTO.md`).
 - **Payload:** `{ event, data, secret? }`; `data` pode ser objeto ou array (Webhook V2 → 1 evento
   por pedido). Allowlist sanitizada em `tb_caktoEvents.payload` (sem segredo, documento, telefone,
   endereço ou cartão). Idempotência por `providerEventKey` derivada (ex.: `event:orderId` ou

@@ -11,7 +11,8 @@ import { env } from '../../../config/env.ts'
 // O digest usa o corpo CRU (bytes recebidos) — reserializar o JSON invalida.
 //
 // SECUNDÁRIO (fallback): `secret` no corpo da entrega (a Cakto sempre envia).
-// Só é aceito quando `CAKTO_ALLOW_BODY_SECRET` não está desligado.
+// Só é aceito quando NÃO há headers de assinatura na requisição e quando
+// `CAKTO_ALLOW_BODY_SECRET` está ligado (default true em dev, false em prod).
 //
 // Comparações SEMPRE em tempo constante; o segredo nunca é logado nem
 // persistido. Sem `CAKTO_WEBHOOK_SECRET` o webhook responde 503 (fail-closed).
@@ -157,8 +158,16 @@ export function authenticateCaktoRequest(
   const hmac = verifyCaktoSignature(input.rawBody, input.headers, options)
   if (hmac.ok) return { ok: true, method: 'hmac', reason: hmac.reason }
 
+  // Se o remetente mandou headers de assinatura (mesmo inválidos/expirados),
+  // NUNCA cai no fallback do corpo: assinatura presente precisa ser válida.
+  const headersPresent = Boolean(
+    headerValue(input.headers, 'x-cakto-signature') ||
+      headerValue(input.headers, 'x-cakto-timestamp'),
+  )
+  if (headersPresent) return { ok: false, status: 401, reason: hmac.reason }
+
   const bodySecret = verifyCaktoBodySecret(input.parsedBody, options)
   if (bodySecret.ok) return { ok: true, method: 'body-secret', reason: bodySecret.reason }
 
-  return { ok: false, status: 401, reason: hmac.reason }
+  return { ok: false, status: 401, reason: bodySecret.reason }
 }

@@ -113,6 +113,32 @@ test('Cakto: fallback pelo secret do corpo e fail-closed sem segredo (503)', asy
   assert.equal(disabled.ok, false)
   if (!disabled.ok) assert.equal(disabled.status, 401)
 
+  // Headers de assinatura presentes mas inválidos → 401, NUNCA cai no body secret.
+  const invalidHmacWithBodySecret = authenticateCaktoRequest(
+    {
+      rawBody,
+      headers: { 'x-cakto-signature': 'v1=deadbeef', 'x-cakto-timestamp': '1800000000' },
+      parsedBody,
+    },
+    { secretsRaw: 'corpo-ok', allowBodySecret: true, nowMs: 1_800_000_000_000 },
+  )
+  assert.equal(invalidHmacWithBodySecret.ok, false)
+  if (!invalidHmacWithBodySecret.ok) assert.equal(invalidHmacWithBodySecret.status, 401)
+
+  const expiredHmacWithBodySecret = authenticateCaktoRequest(
+    {
+      rawBody,
+      headers: {
+        'x-cakto-signature': `v1=${sign('corpo-ok', '1', rawBody)}`,
+        'x-cakto-timestamp': '1',
+      },
+      parsedBody,
+    },
+    { secretsRaw: 'corpo-ok', allowBodySecret: true, nowMs: 1_800_000_000_000 },
+  )
+  assert.equal(expiredHmacWithBodySecret.ok, false)
+  if (!expiredHmacWithBodySecret.ok) assert.equal(expiredHmacWithBodySecret.status, 401)
+
   // HMAC válido vence mesmo com body secret ausente/errado.
   const nowMs = 1_800_000_000_000
   const timestamp = String(Math.floor(nowMs / 1000))
@@ -284,9 +310,53 @@ test('Cakto: extração de campos e classificação dos eventos', async () => {
   const refund = extractCaktoEventInfo('refund', {
     id: 'ord-1',
     createdAt: '2026-12-01T10:00:00Z',
+    paidAt: '2026-12-01T10:01:00Z',
     refundedAt: '2026-12-10T12:00:00Z',
   })
   assert.equal(refund.eventAt, '2026-12-10T12:00:00Z')
+
+  // Sem campo de ocorrência, estorno NÃO usa createdAt/paidAt (retorna null).
+  const refundNoOccurrence = extractCaktoEventInfo('refund', {
+    id: 'ord-1',
+    createdAt: '2026-12-01T10:00:00Z',
+    paidAt: '2026-12-01T10:01:00Z',
+  })
+  assert.equal(refundNoOccurrence.eventAt, null)
+
+  // Eventos de assinatura: paidAt tem prioridade e createdAt é ignorado.
+  const renewal = extractCaktoEventInfo('subscription_renewed', {
+    id: 'ord-2',
+    createdAt: '2025-01-01T00:00:00Z',
+    paidAt: '2026-12-15T09:00:00Z',
+  })
+  assert.equal(renewal.eventAt, '2026-12-15T09:00:00Z')
+
+  const renewalOnlyCreatedAt = extractCaktoEventInfo('subscription_renewed', {
+    id: 'ord-2',
+    createdAt: '2025-01-01T00:00:00Z',
+  })
+  assert.equal(renewalOnlyCreatedAt.eventAt, null)
+
+  const canceled = extractCaktoEventInfo('subscription_canceled', {
+    id: 'ord-2',
+    createdAt: '2025-01-01T00:00:00Z',
+    subscription: { canceledAt: '2026-12-18T08:00:00Z' },
+  })
+  assert.equal(canceled.eventAt, '2026-12-18T08:00:00Z')
+
+  const chargeback = extractCaktoEventInfo('chargeback', {
+    id: 'ord-3',
+    createdAt: '2025-01-01T00:00:00Z',
+    chargedbackAt: '2026-12-19T07:00:00Z',
+  })
+  assert.equal(chargeback.eventAt, '2026-12-19T07:00:00Z')
+
+  const updated = extractCaktoEventInfo('subscription_late', {
+    id: 'ord-4',
+    createdAt: '2025-01-01T00:00:00Z',
+    updatedAt: '2026-12-20T06:00:00Z',
+  })
+  assert.equal(updated.eventAt, '2026-12-20T06:00:00Z')
 })
 
 test('Cakto: chave idempotente estável (pedido, período e V2)', async () => {

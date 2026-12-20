@@ -29,6 +29,7 @@ function nonNegativeInt(value: string | undefined, fallback: number): number {
 // API em 2222 e Vite em 5173 (padrões). Em dev, o gateway same-site opcional
 // (scripts/dev-gateway.mjs) escuta em GATEWAY_PORT (exemplo 3000) e pode ser
 // o alvo do cloudflared, sem alterar a porta real da API.
+const IS_PRODUCTION_ENV = (process.env['ENVIRONMENT'] || 'DEVELOP').toUpperCase() === 'PRODUCTION'
 const DEFAULT_PORT = 2222
 const SMTP_PORT = int(process.env['SMTP_PORT'], 587)
 const PORT = int(process.env['PORT'], DEFAULT_PORT)
@@ -136,8 +137,9 @@ export const env = {
   // Webhook Cakto (docs/INTEGRACAO_CAKTO.md).
   // Vários segredos (um por webhook cadastrado no painel) separados por vírgula.
   CAKTO_WEBHOOK_SECRET: process.env['CAKTO_WEBHOOK_SECRET'] || '',
-  // Aceita o `secret` do corpo como fallback quando não há HMAC (default true).
-  CAKTO_ALLOW_BODY_SECRET: bool(process.env['CAKTO_ALLOW_BODY_SECRET'], true),
+  // Aceita o `secret` do corpo como fallback quando NÃO há headers de assinatura
+  // (default: true em desenvolvimento, false em PRODUCTION).
+  CAKTO_ALLOW_BODY_SECRET: bool(process.env['CAKTO_ALLOW_BODY_SECRET'], !IS_PRODUCTION_ENV),
   // Tolerância (segundos) do X-Cakto-Timestamp (anti-replay) — faixa 30..900.
   CAKTO_WEBHOOK_TOLERANCE_SECONDS: intInRange(
     process.env['CAKTO_WEBHOOK_TOLERANCE_SECONDS'],

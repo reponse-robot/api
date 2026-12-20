@@ -33,6 +33,8 @@ export interface ICaktoEvent {
   payload: Record<string, unknown>
   /** Reserva temporária do processamento (evita aplicar o mesmo evento em paralelo). */
   processingAt: Date | null
+  /** Token de posse do claim atual (muda a cada claim; impede worker antigo sobrescrever). */
+  claimToken: string | null
   receivedAt: Date
   processedAt: Date | null
   createdAt: Date
@@ -67,6 +69,7 @@ const tb_caktoEvents = mongoose.model<ICaktoEvent>(
       lastError: { type: String, default: null },
       payload: { type: Schema.Types.Mixed, default: {} },
       processingAt: { type: Date, default: null },
+      claimToken: { type: String, default: null },
       receivedAt: { type: Date, default: () => new Date() },
       processedAt: { type: Date, default: null },
     },

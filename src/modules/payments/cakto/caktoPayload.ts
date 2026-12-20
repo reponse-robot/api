@@ -53,6 +53,13 @@ const PAST_DUE_EVENTS = new Set(['subscription_late', 'subscription_renewal_refu
 
 const REVOKE_EVENTS = new Set(['refund', 'chargeback'])
 
+/** Eventos de ciclo de vida que podem chegar antes do provisionamento. */
+export const CAKTO_LIFECYCLE_EVENT_NAMES = [
+  ...CANCEL_EVENTS,
+  ...PAST_DUE_EVENTS,
+  ...REVOKE_EVENTS,
+] as const
+
 /** Eventos conhecidos que chegam mas não mudam acesso (log/ignorado). */
 const IGNORED_EVENTS = new Set([
   'checkout_abandonment',
@@ -116,6 +123,7 @@ const ALLOWED_PATHS: readonly string[] = [
   'refundedAt',
   'chargedbackAt',
   'canceledAt',
+  'updatedAt',
   // Correlação (única PII permitida — e-mail/nome; retenção curta)
   'customer.id',
   'customer.name',
@@ -284,44 +292,32 @@ export function parseCaktoDate(source: unknown, ...paths: string[]): Date | null
   return null
 }
 
-/** `eventAt` específico por evento (ex.: estorno usa `refundedAt`). */
+/**
+ * `eventAt` derivado SOMENTE de campos de OCORRÊNCIA do evento (não de
+ * `createdAt`, que em eventos de assinatura é a criação da assinatura e pode
+ * ser anterior à última renovação). Sem campo de ocorrência → null; o
+ * processador cai em `receivedAt`/agora e NÃO aplica teste de stale.
+ */
 export function resolveCaktoEventAt(eventName: string, data: unknown): string | null {
   const event = eventName.trim().toLowerCase()
   if (event === 'refund') {
-    return (
-      pickString(data, 'refundedAt') ??
-      pickString(data, 'createdAt') ??
-      pickString(data, 'paidAt') ??
-      pickString(data, 'created_at') ??
-      null
-    )
+    return pickString(data, 'refundedAt', 'updatedAt')
   }
   if (event === 'chargeback') {
-    return (
-      pickString(data, 'chargedbackAt') ??
-      pickString(data, 'createdAt') ??
-      pickString(data, 'paidAt') ??
-      pickString(data, 'created_at') ??
-      null
-    )
+    return pickString(data, 'chargedbackAt', 'updatedAt')
   }
   if (event === 'subscription_canceled' || event === 'subscription_paused') {
-    return (
-      pickString(data, 'subscription.canceledAt') ??
-      pickString(data, 'canceledAt') ??
-      pickString(data, 'createdAt') ??
-      pickString(data, 'created_at') ??
-      null
-    )
+    return pickString(data, 'subscription.canceledAt', 'canceledAt', 'updatedAt')
   }
-  return (
-    pickString(data, 'createdAt') ??
-    pickString(data, 'created_at') ??
-    pickString(data, 'paidAt') ??
-    pickString(data, 'subscription.next_payment_date') ??
-    pickString(data, 'next_payment_date') ??
-    null
-  )
+  if (event === 'subscription_late' || event === 'subscription_renewal_refused') {
+    return pickString(data, 'updatedAt')
+  }
+  if (event.startsWith('subscription_')) {
+    // created / renewed / late_recovered: ocorrência do pagamento/atualização.
+    return pickString(data, 'paidAt', 'updatedAt')
+  }
+  // purchase_approved (compra): ocorrência do pagamento; createdAt só aqui.
+  return pickString(data, 'paidAt', 'updatedAt', 'createdAt', 'created_at')
 }
 
 /** Extrai os campos operacionais do pedido (para log, busca e processamento). */
