@@ -1,0 +1,417 @@
+import bcrypt from 'bcrypt'
+import type { Request, Response } from 'express'
+import tb_users from '../../domains/schemas/tb_users.ts'
+import tb_plans from '../../domains/schemas/tb_plans.ts'
+import tb_orders from '../../domains/schemas/tb_orders.ts'
+import tb_subscriptions from '../../domains/schemas/tb_subscriptions.ts'
+import tb_socialAccounts from '../../domains/schemas/tb_socialAccounts.ts'
+import tb_automationRules from '../../domains/schemas/tb_automationRules.ts'
+import tb_shortLinks from '../../domains/schemas/tb_shortLinks.ts'
+import tb_linkClicks from '../../domains/schemas/tb_linkClicks.ts'
+import tb_interactionLogs from '../../domains/schemas/tb_interactionLogs.ts'
+import tb_usagePeriods from '../../domains/schemas/tb_usagePeriods.ts'
+import { authUserId, isEmail, sendData, sendError, str } from '../../helpers/http.ts'
+import { toPublicUser } from '../auth/authService.ts'
+import { normalizePlanCode, planLabel } from '../../constants/planAccess.ts'
+import { notifyAdmin } from '../../helpers/email.ts'
+import { buildUserDataBundle } from '../export/exportController.ts'
+
+interface UserRecord {
+  id: string
+  name: string
+  email: string
+  passwordHash: string
+  type?: 'user' | 'admin'
+  role?: 'user' | 'admin'
+  status?: 'active' | 'inactive' | 'blocked'
+  emailVerified?: boolean
+  plan?: string
+  weeklyEmailEnabled?: boolean
+  createdAt: Date
+}
+
+const USER_STATUSES: Array<'active' | 'inactive' | 'blocked'> = ['active', 'inactive', 'blocked']
+const USER_TYPES = ['user', 'admin']
+
+async function planExists(plan: string): Promise<boolean> {
+  if (plan === 'free') return true
+  const found = await tb_plans.findOne({ code: plan }).lean()
+  return Boolean(found)
+}
+
+/** Ordem dos planos para classificar mudança como upgrade ou downgrade. */
+const PLAN_RANK: Record<string, number> = { free: 0, criador: 1, pro: 2, agencia: 3 }
+
+function classifyPlanChange(previous: string, next: string): string | null {
+  const prev = PLAN_RANK[normalizePlanCode(previous)] ?? 0
+  const nxt = PLAN_RANK[normalizePlanCode(next)] ?? 0
+  if (prev === nxt) return null
+  return nxt > prev ? 'Upgrade de plano (admin)' : 'Downgrade de plano (admin)'
+}
+
+function toAdminUser(user: UserRecord) {
+  return {
+    ...toPublicUser(user),
+    status: user.status === 'blocked' ? 'blocked' : user.status === 'inactive' ? 'inactive' : 'active',
+    emailVerified: user.emailVerified !== false,
+    createdAt: user.createdAt,
+  }
+}
+
+export default class UserController {
+  static async me(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+
+    const found = await tb_users.findOne({ id: userId }).lean()
+    if (!found) return sendError(res, 404, 'Usuário não encontrado.')
+
+    return sendData(res, toPublicUser(found as unknown as UserRecord))
+  }
+
+  static async updateMe(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+
+    const name = str(req.body['name'])
+    if (name.length < 2) return sendError(res, 400, 'Informe um nome válido.')
+
+    const updated = await tb_users.findOneAndUpdate({ id: userId }, { $set: { name } }, { new: true }).lean()
+    if (!updated) return sendError(res, 404, 'Usuário não encontrado.')
+
+    return sendData(res, toPublicUser(updated as unknown as UserRecord))
+  }
+
+  static async updatePassword(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+
+    const currentPassword = str(req.body['currentPassword'])
+    const newPassword = str(req.body['newPassword'])
+    if (!currentPassword) return sendError(res, 400, 'Informe sua senha atual.')
+    if (newPassword.length < 8) return sendError(res, 400, 'A nova senha deve ter pelo menos 8 caracteres.')
+
+    const found = await tb_users.findOne({ id: userId }).lean()
+    if (!found) return sendError(res, 404, 'Usuário não encontrado.')
+
+    const matches = await bcrypt.compare(currentPassword, String(found.passwordHash ?? ''))
+    if (!matches) {
+      return sendError(res, 400, 'Senha atual incorreta.', { code: 'INVALID_CURRENT_PASSWORD' })
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 10)
+    await tb_users.updateOne({ id: userId }, { $set: { passwordHash } })
+
+    return sendData(res, { message: 'Senha atualizada com sucesso.' })
+  }
+
+  static async deleteMe(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+
+    const found = await tb_users.findOne({ id: userId }).lean()
+
+    await Promise.all([
+      tb_socialAccounts.deleteMany({ userId }),
+      tb_automationRules.deleteMany({ userId }),
+      tb_shortLinks.deleteMany({ userId }),
+      tb_linkClicks.deleteMany({ userId }),
+      tb_interactionLogs.deleteMany({ userId }),
+      tb_usagePeriods.deleteMany({ userId }),
+      tb_subscriptions.deleteMany({ userId }),
+      tb_orders.deleteMany({ userId }),
+    ])
+    await tb_users.deleteOne({ id: userId })
+
+    if (found) {
+      notifyAdmin('Conta excluída', [
+        ['Nome', String(found.name ?? '')],
+        ['E-mail', String(found.email ?? '')],
+        ['Plano', planLabel(String(found.plan ?? 'free'))],
+        ['Criada em', found.createdAt ? new Date(found.createdAt).toLocaleDateString('pt-BR') : '-'],
+        ['Origem', 'exclusão pelo próprio usuário'],
+      ])
+    }
+
+    return sendData(res, { message: 'Conta removida.' })
+  }
+
+  static async updatePreferences(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+
+    const patch: Record<string, unknown> = {}
+    const body = req.body as Record<string, unknown>
+    if ('weeklyEmailEnabled' in body) {
+      if (typeof body['weeklyEmailEnabled'] !== 'boolean') {
+        return sendError(res, 400, 'Campo weeklyEmailEnabled inválido.')
+      }
+      patch['weeklyEmailEnabled'] = body['weeklyEmailEnabled']
+    }
+
+    if (Object.keys(patch).length === 0) return sendError(res, 400, 'Nada para atualizar.')
+
+    const updated = await tb_users.findOneAndUpdate({ id: userId }, { $set: patch }, { new: true }).lean()
+    if (!updated) return sendError(res, 404, 'Usuário não encontrado.')
+    return sendData(res, toPublicUser(updated as unknown as UserRecord))
+  }
+
+  static async privacySummary(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+
+    const [user, accounts, automations, links, clicks, interactions, logs] = await Promise.all([
+      tb_users.findOne({ id: userId }).lean(),
+      tb_socialAccounts.countDocuments({ userId }),
+      tb_automationRules.countDocuments({ userId }),
+      tb_shortLinks.countDocuments({ userId }),
+      tb_linkClicks.countDocuments({ userId }),
+      tb_interactionLogs.countDocuments({ userId }),
+      tb_interactionLogs.countDocuments({ userId }),
+    ])
+    if (!user) return sendError(res, 404, 'Usuário não encontrado.')
+
+    return sendData(res, {
+      user: {
+        name: user.name,
+        email: user.email,
+        plan: normalizePlanCode(user.plan),
+        createdAt: user.createdAt,
+      },
+      counts: {
+        socialAccounts: accounts,
+        automations,
+        shortLinks: links,
+        linkClicks: clicks,
+        interactions,
+        logs,
+      },
+      stored: [
+        'Nome e e-mail da conta',
+        'Contas sociais conectadas (ID, @usuário e token criptografado)',
+        'Automações, links curtos, cliques e histórico de interações',
+        'Plano e status da assinatura',
+      ],
+      notStored: [
+        'Senha do Instagram/Facebook ou da sua conta Meta',
+        'IP puro dos cliques (guardamos apenas um hash)',
+        'Conteúdo de mensagens que não foram geradas pelas suas automações',
+      ],
+    })
+  }
+
+  static async myData(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const bundle = await buildUserDataBundle(userId)
+    if (!bundle) return sendError(res, 404, 'Usuário não encontrado.')
+    return sendData(res, bundle)
+  }
+
+  static async listAll(_req: Request, res: Response): Promise<Response> {
+    const users = await tb_users.find().sort({ createdAt: -1 }).limit(500).lean()
+
+    return sendData(
+      res,
+      users.map((user) => toAdminUser(user as unknown as UserRecord)),
+    )
+  }
+
+  static async create(req: Request, res: Response): Promise<Response> {
+    const name = str(req.body['name'])
+    const email = str(req.body['email']).toLowerCase()
+    const password = str(req.body['password'])
+    const plan = normalizePlanCode(str(req.body['plan']))
+    const status = USER_STATUSES.includes(str(req.body['status']) as 'active' | 'inactive' | 'blocked')
+      ? (str(req.body['status']) as 'active' | 'inactive' | 'blocked')
+      : 'active'
+    const type = str(req.body['type']) === 'admin' ? 'admin' : 'user'
+
+    if (name.length < 2) return sendError(res, 400, 'Informe o nome do usuário.')
+    if (!isEmail(email)) return sendError(res, 400, 'Informe um e-mail válido.')
+    if (password.length < 8) return sendError(res, 400, 'A senha deve ter pelo menos 8 caracteres.')
+    if (!(await planExists(plan))) return sendError(res, 400, 'Informe um plano válido.')
+    if (!USER_TYPES.includes(type)) return sendError(res, 400, 'Tipo inválido.')
+
+    const existing = await tb_users.findOne({ email }).lean()
+    if (existing) return sendError(res, 409, 'Já existe uma conta com este e-mail.')
+
+    const passwordHash = await bcrypt.hash(password, 10)
+    const created = await tb_users.create({
+      name,
+      email,
+      passwordHash,
+      type,
+      status,
+      plan,
+      emailVerified: true,
+      manualAccess: plan !== 'free',
+      planSource: 'admin',
+      planUpdatedAt: new Date(),
+    })
+
+    notifyAdmin('Novo cadastro (via painel admin)', [
+      ['Nome', name],
+      ['E-mail', email],
+      ['Plano', planLabel(plan)],
+      ['Tipo', type],
+      ['Origem', 'painel admin (create)'],
+    ])
+
+    return sendData(res, toAdminUser(created.toObject() as unknown as UserRecord), 201)
+  }
+
+  static async update(req: Request, res: Response): Promise<Response> {
+    const userId = str(req.params['userId'])
+    const found = await tb_users.findOne({ id: userId }).lean()
+    if (!found) return sendError(res, 404, 'Usuário não encontrado.')
+
+    const patch: Record<string, unknown> = {}
+
+    if ('name' in req.body) {
+      const name = str(req.body['name'])
+      if (name.length < 2) return sendError(res, 400, 'Informe o nome do usuário.')
+      patch['name'] = name
+    }
+
+    if ('email' in req.body) {
+      const email = str(req.body['email']).toLowerCase()
+      if (!isEmail(email)) return sendError(res, 400, 'Informe um e-mail válido.')
+      const duplicate = await tb_users.findOne({ email, id: { $ne: userId } }).lean()
+      if (duplicate) return sendError(res, 409, 'Já existe uma conta com este e-mail.')
+      patch['email'] = email
+    }
+
+    if ('password' in req.body && str(req.body['password'])) {
+      const password = str(req.body['password'])
+      if (password.length < 8) return sendError(res, 400, 'A senha deve ter pelo menos 8 caracteres.')
+      patch['passwordHash'] = await bcrypt.hash(password, 10)
+      patch['resetTokenHash'] = null
+      patch['resetTokenExpires'] = null
+    }
+
+    if ('plan' in req.body) {
+      const plan = normalizePlanCode(str(req.body['plan']))
+      if (!(await planExists(plan))) return sendError(res, 400, 'Informe um plano válido.')
+      const previousPlan = normalizePlanCode(String(found.plan ?? 'free'))
+      const change = classifyPlanChange(previousPlan, plan)
+      if (change) {
+        notifyAdmin(change, [
+          ['Nome', String(found.name ?? '')],
+          ['E-mail', String(found.email ?? '')],
+          ['Plano anterior', planLabel(previousPlan)],
+          ['Plano atual', planLabel(plan)],
+          ['Origem', 'painel admin (update)'],
+        ])
+      }
+      patch['plan'] = plan
+      patch['manualAccess'] = plan !== 'free'
+      patch['planSource'] = 'admin'
+      patch['planUpdatedAt'] = new Date()
+    }
+
+    if ('type' in req.body) {
+      const type = str(req.body['type'])
+      if (!USER_TYPES.includes(type)) return sendError(res, 400, 'Tipo inválido.')
+      if (type === 'user' && userId === req.auth?.sub) {
+        return sendError(res, 400, 'Você não pode remover o próprio acesso de administrador.')
+      }
+      const currentType = (found as unknown as { type?: string; role?: string }).type ??
+        (found as unknown as { role?: string }).role
+      if (currentType === 'admin' && type === 'user') {
+        patch['manualAccess'] = false
+      }
+      patch['type'] = type
+    }
+
+    if ('status' in req.body) {
+      const status = str(req.body['status'])
+      if (!USER_STATUSES.includes(status as 'active' | 'inactive' | 'blocked')) {
+        return sendError(res, 400, 'Status inválido.')
+      }
+      if (status === 'blocked' && userId === req.auth?.sub) {
+        return sendError(res, 400, 'Você não pode desativar a própria conta.')
+      }
+      patch['status'] = status
+    }
+
+    const updated = await tb_users.findOneAndUpdate({ id: userId }, { $set: patch }, { new: true }).lean()
+    return sendData(res, toAdminUser(updated as unknown as UserRecord))
+  }
+
+  static async setStatus(req: Request, res: Response): Promise<Response> {
+    const userId = str(req.params['userId'])
+    const status = str(req.body['status'])
+    if (!USER_STATUSES.includes(status as 'active' | 'inactive' | 'blocked')) {
+      return sendError(res, 400, 'Status inválido.')
+    }
+    if (status === 'blocked' && userId === req.auth?.sub) {
+      return sendError(res, 400, 'Você não pode desativar a própria conta.')
+    }
+
+    const updated = await tb_users
+      .findOneAndUpdate({ id: userId }, { $set: { status } }, { new: true })
+      .lean()
+    if (!updated) return sendError(res, 404, 'Usuário não encontrado.')
+
+    return sendData(res, toAdminUser(updated as unknown as UserRecord))
+  }
+
+  static async setPassword(req: Request, res: Response): Promise<Response> {
+    const userId = str(req.params['userId'])
+    const password = str(req.body['newPassword'])
+
+    if (password.length < 8) return sendError(res, 400, 'A nova senha deve ter pelo menos 8 caracteres.')
+
+    const found = await tb_users.findOne({ id: userId }).lean()
+    if (!found) return sendError(res, 404, 'Usuário não encontrado.')
+
+    const passwordHash = await bcrypt.hash(password, 10)
+    await tb_users.updateOne(
+      { id: userId },
+      { $set: { passwordHash, resetTokenHash: null, resetTokenExpires: null } },
+    )
+
+    return sendData(res, { message: 'Senha atualizada. Informe a nova senha ao usuário.' })
+  }
+
+  static async setPlan(req: Request, res: Response): Promise<Response> {
+    const userId = str(req.params['userId'])
+    const plan = normalizePlanCode(str(req.body['plan']))
+
+    if (!(await planExists(plan))) return sendError(res, 400, 'Informe um plano válido.')
+
+    const before = await tb_users.findOne({ id: userId }).lean()
+    const previousPlan = normalizePlanCode(String(before?.plan ?? 'free'))
+
+    const updated = await tb_users
+      .findOneAndUpdate(
+        { id: userId },
+        {
+          $set: {
+            plan,
+            manualAccess: plan !== 'free',
+            planSource: 'admin',
+            planUpdatedAt: new Date(),
+          },
+        },
+        { new: true },
+      )
+      .lean()
+
+    if (!updated) return sendError(res, 404, 'Usuário não encontrado.')
+
+    const change = classifyPlanChange(previousPlan, plan)
+    if (change) {
+      notifyAdmin(change, [
+        ['Nome', String(updated.name ?? '')],
+        ['E-mail', String(updated.email ?? '')],
+        ['Plano anterior', planLabel(previousPlan)],
+        ['Plano atual', planLabel(plan)],
+        ['Origem', 'painel admin (setPlan)'],
+      ])
+    }
+
+    return sendData(res, toPublicUser(updated as unknown as UserRecord))
+  }
+}

@@ -1,0 +1,109 @@
+# Comentou — API
+
+> **Comentou, chegou na DM.** Automação de comentários → DM para criadores e infoprodutores no
+> Instagram e Facebook, com fila FIFO em MongoDB, cotas mensais, links rastreáveis, painel
+> administrativo e APIs oficiais da Meta.
+
+Stack: **Node.js + TypeScript + Express 5 + MongoDB (Mongoose)**. Sem Redis/BullMQ.
+
+## Como rodar
+
+```bash
+npm install
+cp .env.example .env   # ajuste MONGO_URI, JWT_KEY etc.
+npm run dev            # tsx watch em http://localhost:2222
+```
+
+Scripts:
+
+| Script | O que faz |
+| --- | --- |
+| `npm run dev` | servidor em modo watch |
+| `npm run typecheck` | `tsc --noEmit` (TypeScript estrito) |
+| `npm run build` | compila para `dist/` |
+| `npm start` | executa `dist/server.js` |
+| `npm test` | testes dos helpers (`node --test`) |
+
+Exemplo mínimo de `.env` local:
+
+```env
+ENVIRONMENT=DEVELOP
+PORT=2222
+JWT_KEY=dev-secret
+MONGO_URI=mongodb://127.0.0.1:27017/comentou
+FRONT_URL=http://localhost:5173
+META_GRAPH_ENABLED=false
+```
+
+Sem provedor de e-mail configurado, os links de confirmação/recuperação aparecem no console e
+em campos `dev*` da resposta. Com `META_GRAPH_ENABLED=false` ou token `dev-…`, os envios são
+simulados e toda a fila pode ser testada localmente.
+
+## Rotas principais (`/api/v1`)
+
+- `/auth` — cadastro, login, verificação de e-mail, senha
+- `/users` — perfil, preferências, privacidade, LGPD e administração de usuários
+- `/social-accounts` — contas Instagram/Facebook conectadas
+- `/automations` — regras de comentário → resposta/DM (spintax, cooldown, link)
+- `/links` e `/r/:slug` — links curtos e rastreamento de cliques
+- `/activity` — histórico de interações
+- `/dashboard` — resumo e analytics
+- `/queue` — estatísticas/execução da fila FIFO (admin e cron)
+- `/catalog`, `/orders` — planos, loja de serviços e pedidos
+- `/plan` — acesso efetivo, recursos e expiração de assinaturas
+- `/export` — capabilities e exportação completa (`exportData`)
+- `/notifications` — resumo semanal + cron
+- `/webhooks/meta` — webhook oficial da Meta (comentários → fila FIFO)
+- `/webhooks/payments/:provider` — webhook normalizado de pagamento
+
+Detalhes em [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md).
+
+## Documentação
+
+| Documento | Conteúdo |
+| --- | --- |
+| [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md) | camadas, pastas, ciclo de request, modelo de dados |
+| [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) | todas as rotas, payloads e códigos |
+| [`docs/ADMINISTRACAO.md`](docs/ADMINISTRACAO.md) | escopo administrativo completo (planos, recursos, usuários, webhooks) |
+| [`docs/PLANOS_E_COTAS.md`](docs/PLANOS_E_COTAS.md) | matriz v5, `PlanAccess`, cota mensal atômica, expiração |
+| [`docs/WEBHOOKS_E_FILA_FIFO.md`](docs/WEBHOOKS_E_FILA_FIFO.md) | webhook da Meta, fila FIFO (lotes de 100, `claimToken`), webhook de pagamento |
+| [`docs/META_GRAPH.md`](docs/META_GRAPH.md) | Graph API oficial, criptografia de tokens, modo simulado |
+| [`docs/AMBIENTE_E_CONFIGURACAO.md`](docs/AMBIENTE_E_CONFIGURACAO.md) | todas as variáveis de ambiente e checklist de produção |
+| [`docs/SEGURANCA_E_PRIVACIDADE.md`](docs/SEGURANCA_E_PRIVACIDADE.md) | auth, criptografia, LGPD, validação |
+
+Regras de projeto e decisões transversais ficam em [`../docs/`](../docs/).
+
+## Arquitetura em uma olhada
+
+```
+src/
+├── config/        env + CORS
+├── constants/     matriz de planos/recursos/cotas (v5)
+├── providers/     mongoose (conexão) + metaGraph (Graph API oficial)
+├── domains/schemas/  modelos tb_* (users, plans, subscriptions, fila, links, logs…)
+├── helpers/       envelope HTTP, crypto (AES-256-GCM), assinatura Meta, spintax, e-mail
+├── middleware/    authMiddleware, optionalAuth, requireAdmin
+├── modules/       auth, users, socialAccounts, automations, shortLinks, activity,
+│                  dashboard, queue, webhooks, plans, catalog, orders, export, notifications
+├── router.ts      montagem de /api/v1
+└── server.ts      app, migrações no boot, worker, crons
+```
+
+## Fila FIFO e serverless
+
+- Em servidor fixo, o worker contínuo (`startQueueWorker`) processa lotes de 100 em ordem FIFO
+  com `claimToken`, recupera itens travados e aplica backoff.
+- Na Vercel, o worker não roda: `vercel.json` agenda `/api/v1/queue/cron` a cada 5 minutos e o
+  admin pode chamar `POST /api/v1/queue/run` pela aba **Fila e webhooks**.
+
+## Testes
+
+```bash
+npm test
+npm run typecheck
+npm run build
+```
+
+Cobertura atual: helpers de plano (normalização de legado `plus`/`basic` → `criador`), spintax e
+utilitários cobertos em `tests/helpers.test.ts`. O fluxo de revisão está em
+`../docs/REVISAO_CODIGO.md`.

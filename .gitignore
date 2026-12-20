@@ -1,0 +1,14 @@
+node_modules
+/node_modules
+.env
+/temp
+temp
+yarn.lock
+build
+/build
+dist
+/dist
+exampleMonetizze.json
+CLAUDE.md
+PERFECTPAY_README.md
+.mimocode

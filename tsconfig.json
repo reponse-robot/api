@@ -1,0 +1,46 @@
+{
+  "compilerOptions": {
+    // Layout de Arquivos
+    "rootDir": "./src",
+    "outDir": "./dist",
+
+    // Configurações de Ambiente (Node 22)
+    "target": "ES2023",          // O Node 22 suporta nativamente as specs do ES2023
+    "module": "NodeNext",        // Padrão moderno para Node.js (suporta ESM e CommonJS)
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2023"],           // Garante os tipos das APIs mais recentes do JS
+
+    // Tipos Globais
+    "types": ["node", "express"],
+    "rewriteRelativeImportExtensions":true,
+    "allowImportingTsExtensions":true,
+
+    // Interoperabilidade
+    "esModuleInterop": true,
+
+    // Verificação de Tipos Rigorosa (Mantido do seu original)
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+
+    // Opções de Estilo (Mantido do seu original)
+    "noImplicitReturns": true,
+    "noImplicitOverride": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "noPropertyAccessFromIndexSignature": true,
+
+    // Opções Recomendadas (Mantido do seu original)
+    "strict": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "noUncheckedSideEffectImports": true,
+    "moduleDetection": "force",
+    "skipLibCheck": true,
+
+    // Debug
+    "sourceMap": true            // Essencial para debugar o código TS original no Node
+  },
+  "include": ["src", "src/server.ts"],
+  "exclude": ["node_modules"]
+}

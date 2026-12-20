@@ -1,0 +1,209 @@
+# Referência da API — Comentou
+
+Base: `/api/v1` (exceto health e redirect de links). Todas as respostas de sucesso seguem
+`{ "success": true, "data": … }`; erros seguem
+`{ "success": false, "message": "…", "code"?: "…", …extra }`.
+
+Autenticação: header `Authorization: Bearer <jwt>`.
+
+## 1. Saúde
+
+| Método | Rota | Acesso | Retorno |
+| --- | --- | --- | --- |
+| GET | `/health` e `/api/v1/health` | público | `{ status: 'ok', service: 'Comentou API' }` |
+
+## 2. Autenticação (`/auth`)
+
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| POST | `/auth/register` | público | cria conta Free, `status=inactive`, envia verificação (validade 30 min), não devolve sessão |
+| POST | `/auth/login` | público | retorna `{ token, user }`; 403 `EMAIL_NOT_VERIFIED` (com e-mail), `ACCOUNT_BLOCKED`, `ACCOUNT_INACTIVE` |
+| POST | `/auth/verify-email` | público | body `{ token }`; ativa a conta e retorna sessão |
+| POST | `/auth/resend-verification` | público | body `{ email }`; resposta genérica, não revela existência de conta |
+| POST | `/auth/forgot-password` | público | body `{ email }`; envia link de redefinição (1h). Em dev sem provedor devolve `devToken` |
+| POST | `/auth/reset-password` | público | body `{ token, password }`; redefine a senha |
+
+Proteções: senha mínima de 8 caracteres (hash bcrypt), hash SHA-256 de tokens de
+verificação/redefinição, verificação com validade de 30 minutos, reenvio genérico (não revela
+contas), bloqueio de cadastro em produção sem provedor de e-mail configurado, rate limit em
+memória por IP/e-mail (`429` com `code: RATE_LIMITED` e `Retry-After`). O link de redefinição
+(`resetUrl`) só é devolvido em desenvolvimento quando o e-mail não foi entregue; em produção
+nunca sai na resposta. Contas em `ADMIN_EMAILS` já nascem `type=admin` no plano `pro` com
+`manualAccess=true` e ainda precisam confirmar o e-mail.
+
+## 3. Usuário logado (`/users`)
+
+| Método | Rota | Descrição |
+| --- | --- | --- |
+| GET | `/users/me` | perfil do usuário autenticado |
+| PUT | `/users/me` | atualiza `name` |
+| PUT | `/users/me/password` | body `{ currentPassword, newPassword }`; exige a senha atual válida (`400 INVALID_CURRENT_PASSWORD`) |
+| PUT | `/users/me/preferences` | body `{ weeklyEmailEnabled }` |
+| GET | `/users/me/privacy` | resumo LGPD: `user`, `counts` (`socialAccounts`, `automations`, `shortLinks`, `linkClicks`, `interactions`, `logs`), `stored[]`, `notStored[]` |
+| GET | `/users/me/data` | cópia JSON completa dos dados (não exige `exportData`) |
+| DELETE | `/users/me` | exclui a conta e todos os dados vinculados |
+
+### Administração de usuários (admin)
+
+| Método | Rota | Descrição |
+| --- | --- | --- |
+| GET | `/users` | lista usuários com status, verificação, plano, tipo, criação |
+| POST | `/users` | cria usuário já verificado/ativo: `{ name, email, password, type, plan, status? }` |
+| PUT | `/users/:userId` | atualiza `name`, `email`, `password?`, `type`, `plan`, `status` |
+| PATCH | `/users/:userId/password` | body `{ password }`; redefine senha (suporte) |
+| PATCH | `/users/:userId/plan` | body `{ plan }`; aplica plano (`planSource=admin`; `manualAccess = plan !== 'free'`) |
+| PATCH | `/users/:userId/status` | body `{ status }` (`active`, `inactive`, `blocked`) |
+
+Regras: admin não remove o próprio tipo admin nem bloqueia a si mesmo; e-mail é único.
+
+## 4. Contas sociais (`/social-accounts`) — recurso `socialAccounts`
+
+| Método | Rota | Descrição |
+| --- | --- | --- |
+| GET | `/social-accounts` | lista contas do usuário (sem tokens) com `healthStatus`, `lastWebhookAt` |
+| POST | `/social-accounts` | `{ platform, externalId, username, accessToken, refreshToken?, tokenExpiresAt?, metadata? }` |
+| PUT | `/social-accounts/:accountId` | `{ username?, isActive?, accessToken?, refreshToken?, tokenExpiresAt?, metadata? }` |
+| POST | `/social-accounts/:accountId/health-check` | valida token na Graph API e atualiza `healthStatus` |
+| DELETE | `/social-accounts/:accountId` | remove a conta e as automações vinculadas |
+
+- `platform`: `INSTAGRAM` | `FACEBOOK` | `TIKTOK` (TikTok retorna 403 com aviso de beta ou exige
+  recurso `tiktokBeta`).
+- Criação exige `externalId` com pelo menos 3 caracteres; duplicidade `(platform, externalId)` → 409.
+- Limite de contas: `access.maxSocialAccounts` (não-admin). Acima do limite → 403.
+- `metadata.instagramBusinessId` é usado no loop guard; `metadata.mock=true` simula envios.
+- Tokens são criptografados com AES-256-GCM e nunca retornados.
+
+## 5. Automações (`/automations`) — recurso `automations`
+
+| Método | Rota | Descrição |
+| --- | --- | --- |
+| GET | `/automations` | lista regras com nome da conta e do link |
+| POST | `/automations` | cria regra |
+| PUT | `/automations/:automationId` | atualiza campos enviados |
+| PATCH | `/automations/:automationId/toggle` | alterna `isActive` (ou aceita `{ isActive }`) |
+| DELETE | `/automations/:automationId` | remove regra |
+
+Campos:
+
+```json
+{
+  "name": "Quero o link",
+  "socialAccountId": "uuid",
+  "postExternalId": null,
+  "triggerType": "COMMENT_KEYWORD",
+  "keywords": ["link", "quero"],
+  "actionChannel": "BOTH",
+  "publicTemplates": ["Já te enviei no direct! 💌"],
+  "dmTemplates": ["{Oi|E aí}, {{nome}}! Aqui está: {{link}}"],
+  "shortLinkId": "uuid",
+  "cooldownMinutes": 60,
+  "isActive": true
+}
+```
+
+- `triggerType`: `COMMENT_ANY` | `COMMENT_KEYWORD` (keywords obrigatórias).
+- `actionChannel`: `PUBLIC_REPLY` | `DIRECT_MESSAGE` | `BOTH`.
+- Templates aceitam spintax `{a|b|c}` e variáveis `{{nome}}`, `{{username}}`, `{{link}}`.
+  O template escolhido é sorteado por mensagem.
+- `postExternalId` restringe a regra a um post; regra específica tem prioridade sobre a geral.
+- `cooldownMinutes` evita responder a mesma pessoa pela mesma automação dentro da janela.
+
+## 6. Links curtos (`/links`) — recurso `shortLinks`
+
+| Método | Rota | Descrição |
+| --- | --- | --- |
+| GET | `/links` | lista links com `shortUrl` e `clicks7d` |
+| POST | `/links` | `{ targetUrl, title, slug? }`; `slug` opcional `/^[a-z0-9-]{3,40}$/` |
+| PUT | `/links/:linkId` | atualiza `title`, `targetUrl`, `slug` |
+| DELETE | `/links/:linkId` | remove o link, os cliques e limpa automações vinculadas |
+| GET | `/links/:linkId/clicks` | `{ link, totalClicks, uniqueVisitors, clicks }` (últimos 100) |
+
+Redirect público: `GET /r/:slug` (montado na raiz e em `/api/v1/r/:slug`) registra o clique
+(`clickedAt`, `ipHash` com sal, `userAgent`, `referer`), incrementa `totalClicks` e responde 302
+para `targetUrl`. Slug inexistente → 404.
+
+## 7. Atividade (`/activity`)
+
+`GET /activity?status=&automationId=&socialAccountId=&platform=&limit=&offset=`
+
+- `status`: `SENT` | `FAILED` | `SKIPPED_COOLDOWN` | `SKIPPED_QUOTA` (opcional).
+- `limit` máximo 100 (padrão 20/50 conforme controller); `offset` para paginação.
+- Retorno: `{ items, total, limit, offset }`; cada item traz `automationName` e `accountLabel`.
+
+## 8. Dashboard (`/dashboard`)
+
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| GET | `/dashboard/summary` | autenticado | plano, cota (`monthlyQuota`, `used`, `remaining`, `percent`), contagens, interações (hoje/semana/mês/total), cliques (semana/mês/total) |
+| GET | `/dashboard/analytics?days=30` | recurso `analytics` | séries diárias de interações e cliques, ranking por automação, plataforma, link e status; `days` entre 7 e 90 |
+
+## 9. Planos (`/plan`) e catálogo (`/catalog`, `/orders`)
+
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| GET | `/plan/access` | autenticado | plano efetivo, `billingPlan`, `isAdmin`, `expired`, `resources`, `canExport`, `monthlyQuota`, `monthlyActionsUsed`, `monthlyActionsRemaining`, `maxSocialAccounts`, `labels` |
+| GET | `/plan/resources` | público | rótulos dos recursos |
+| POST | `/plan/expire` | admin | executa expiração de assinaturas agora |
+| POST | `/plan/expire-cron` | segredo | mesma rotina para cron externo |
+| GET | `/catalog/plans` | público (opcional auth) | planos ativos; `?all=1` com admin inclui inativos |
+| GET | `/catalog/plans?all=1` | admin (com sessão relida do banco) | inclui planos inativos |
+| POST | `/catalog/plans` | admin | cria plano |
+| PUT | `/catalog/plans/:planId` | admin | atualiza plano (código travado) |
+| DELETE | `/catalog/plans/:planId` | admin | exclui ou arquiva; nunca exclui `free` |
+| GET | `/catalog/products` | `store` | serviços ativos da loja |
+| GET | `/catalog/products/:slug` | `store` | detalhe do serviço |
+| POST/PUT/DELETE | `/catalog/products[/:productId]` | admin | CRUD de serviços |
+| GET | `/orders` | autenticado | meus pedidos |
+| POST | `/orders` | `store` | cria pedido `{ productId, … }` |
+| PATCH | `/orders/:orderId/cancel` | `store` | cancela meu pedido |
+| GET | `/orders/admin/all` | admin | todos os pedidos |
+| PATCH | `/orders/:orderId/status` | admin | atualiza status (`pending`, `paid`, `canceled`, `refunded`) |
+
+Campos de plano: `code`, `name`, `tagline`, `priceMonthly`, `monthlyQuota`, `maxSocialAccounts`,
+`features`, `resources`, `highlight`, `position`, `active`.
+
+## 10. Exportação (`/export`)
+
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| GET | `/export/capabilities` | autenticado | `canExport`, `resources`, `formats: ['pdf','csv','xlsx']`, plano e assinatura |
+| GET | `/export/all` | `exportData` (sem bypass admin) | bundle completo: `user`, `socialAccounts` (sem tokens), `automationRules`, `shortLinks`, `linkClicks`, `interactionLogs`, `usagePeriods`, `orders`, `subscription` |
+
+## 11. Notificações (`/notifications`)
+
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| GET | `/notifications/weekly-summary` | autenticado | prévia do resumo da semana: interações, cliques, cota, automação destaque |
+| POST | `/notifications/weekly-summary` | autenticado | envia o resumo agora para o próprio e-mail |
+| GET/POST | `/notifications/weekly-cron` | `CRON_SECRET` ou `PAYMENT_WEBHOOK_SECRET` | envia o resumo para todos com opt-in (idempotente por semana) |
+
+## 12. Fila FIFO (`/queue`)
+
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| GET | `/queue/stats` | admin | `{ pending, processing, failed, workerRunning }` |
+| POST | `/queue/run` | admin | body `{ batches?: 1..10 }`; recupera travados e processa lotes agora |
+| GET/POST | `/queue/cron` | `CRON_SECRET` (`Authorization: Bearer`) ou `PAYMENT_WEBHOOK_SECRET` (`x-webhook-secret`/`secret` no corpo) | processa até 5 lotes; segredo em query não é aceito |
+
+## 13. Webhooks
+
+| Método | Rota | Descrição |
+| --- | --- | --- |
+| GET | `/webhooks/meta` | verificação `hub.mode`, `hub.verify_token`, `hub.challenge` |
+| POST | `/webhooks/meta` | recebe eventos da Meta (assinatura `x-hub-signature-256`), enfileira na fila FIFO |
+| POST | `/webhooks/payments/:provider` | webhook normalizado de pagamento (`x-webhook-secret` ou `secret` no corpo); claim atômico por `processingAt`, duplicata processada → `{ duplicate: true }`, evento mais antigo que o último aplicado é ignorado (`stale: true`) |
+| GET | `/webhooks/payments/events` | admin; últimos eventos de pagamento para diagnóstico |
+
+Detalhes em `WEBHOOKS_E_FILA_FIFO.md`.
+
+## 14. Códigos de status comuns
+
+| Status | Quando |
+| --- | --- |
+| 400 | validação de campos (`sendError` com mensagem específica) |
+| 401 | sem token, token inválido/expirado, segredo de webhook/cron inválido |
+| 403 | recurso não liberado no plano, conta bloqueada/inativa/não verificada, admin tentando se autobloquear, limite de contas, TikTok beta |
+| 404 | recurso não encontrado ou de outro usuário |
+| 409 | duplicidade (e-mail, conta social, slug, evento) ou webhook de pagamento em processamento |
+| 429 | rate limit de autenticação (`RATE_LIMITED`, header `Retry-After`) |
+| 503 | webhook/cron sem segredo configurado em produção |

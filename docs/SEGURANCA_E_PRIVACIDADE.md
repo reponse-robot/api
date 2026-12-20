@@ -1,0 +1,99 @@
+# Segurança e privacidade — Comentou API
+
+## 1. Autenticação e sessão
+
+- JWT assinado com `JWT_KEY` (HS256, validade `JWT_EXPIRES_IN`, padrão 7 dias). O payload
+  carrega apenas `sub` (id do usuário) e `type`; as permissões são sempre relidas do banco por
+  `authMiddleware`.
+- `authMiddleware` recusa a cada requisição:
+  - token ausente/inválido/expirado → `401`;
+  - usuário inexistente → `401`;
+  - `status = blocked` → `403` (`ACCOUNT_BLOCKED`);
+  - `emailVerified = false` → `403` (`EMAIL_NOT_VERIFIED`);
+  - `status = inactive` → `403` (`ACCOUNT_INACTIVE`).
+- `requireAdmin` valida `req.auth.type === 'admin'` (valor do banco).
+- Cadastro público usa `ADMIN_EMAILS` para promover o dono; os demais nascem `type=user` no
+  plano Free. `ADMIN_STRICT=true` rebaixa admins fora da lista.
+- `optionalAuth` (rotas públicas que mudam de comportamento com sessão, como
+  `/catalog/plans?all=1`) também relê o usuário do banco: token de admin rebaixado/bloqueado não
+  mantém privilégios.
+- **Rate limit** em memória (`middleware/rateLimit.middleware.ts`): login 20/15 min por IP e
+  por e-mail; cadastro 20/h por IP; verificação 30/15 min; reenvio de verificação e recuperação
+  de senha 5/15 min por IP e e-mail; redefinição 15/15 min. Resposta `429` com
+  `code: RATE_LIMITED` e `Retry-After`.
+
+## 2. Senhas e códigos
+
+- Senhas com hash **bcrypt** (custo 10), mínimo 8 caracteres. Nunca retornadas em respostas.
+- Confirmação de e-mail: código aleatório de 32 bytes; banco guarda apenas SHA-256 + validade
+  de 30 minutos. Código usado/vencido é apagado e não pode ser reutilizado. Reenvio responde de
+  forma genérica para não revelar se o e-mail existe.
+- Recuperação de senha: token aleatório com hash SHA-256 e validade de 1 hora. O link
+  (`resetUrl`) só é devolvido em desenvolvimento quando o e-mail não foi entregue; em produção
+  nunca aparece na resposta (falha de SMTP não expõe token).
+- Troca da própria senha (`PUT /users/me/password`) exige `currentPassword` válida (bcrypt);
+  a senha do admin em `PATCH /users/:userId/password` é ação de suporte autenticada como admin.
+- Conta criada por compra (webhook) recebe senha provisória `12345678` e e-mail com aviso para
+  trocar em Configurações.
+
+## 3. Segredos e comparações
+
+- `safeEqual` compara segredos em tempo constante (`crypto.timingSafeEqual`) para webhooks,
+  crons e `hub.verify_token`.
+- Assinatura da Meta (`x-hub-signature-256`) validada com HMAC-SHA256 sobre o corpo bruto
+  (`req.rawBody`), antes de qualquer parsing de negócio.
+- Sem `META_APP_SECRET` ou `PAYMENT_WEBHOOK_SECRET`, os respectivos endpoints respondem `503`
+  em produção. Em desenvolvimento, ficam abertos para testes locais.
+- `CRON_SECRET` (`Authorization: Bearer`) ou `PAYMENT_WEBHOOK_SECRET` (header
+  `x-webhook-secret`/campo `secret` no corpo) protegem `/queue/cron`, `/notifications/weekly-cron`
+  e `/plan/expire-cron`. Segredos em query string não são aceitos.
+
+## 4. Tokens de contas sociais
+
+- Criptografados com **AES-256-GCM** (`v1:iv:tag:ciphertext`). A chave vem de
+  `TOKEN_ENCRYPTION_KEY` (obrigatória em produção; derivada de `JWT_KEY` em dev).
+- Nunca retornados por listagem, exportação (`buildUserDataBundle` remove `accessTokenEnc` e
+  `refreshTokenEnc`) ou logs.
+- Erros de token da Meta (190/102) marcam a conta como `needs_reconnect`, sem expor o token.
+
+## 5. Privacidade e LGPD
+
+- **Minimização**: cliques guardam apenas `hashIp` (SHA-256 com sal `CLICK_IP_SALT`), user-agent
+  e referer; o IP puro nunca é persistido.
+- **Titular**:
+  - `GET /users/me/privacy` — resumo com contagens e o que é/não é armazenado;
+  - `GET /users/me/data` — cópia JSON completa (conta, contas sociais sem tokens, automações,
+    links, cliques, interações, cotas e pedidos), sem depender do plano;
+  - `DELETE /users/me` — exclusão em cascata de contas sociais, automações, links, cliques,
+    interações, cotas, assinaturas e pedidos, seguida da exclusão do usuário.
+- **Contas sociais**: excluir remove as automações vinculadas; excluir link remove cliques e
+  limpa referências em automações.
+- **Front**: tokens nunca são guardados em `localStorage` (apenas o JWT de sessão `comentou.auth`
+  e o tema `comentou.theme`); exportações são geradas no navegador; o service worker não faz
+  cache de respostas da API.
+
+## 6. Validação de entrada
+
+- Helpers `str`, `optStr`, `num`, `bool`, `isEmail` normalizam e limitam entradas.
+- Limites: `targetUrl` http/https; `slug` `/^[a-z0-9-]{3,40}$/`; templates e keywords com
+  listas normalizadas; `cooldownMinutes` inteiro não negativo; paginação de atividade limitada a
+  100; analytics entre 7 e 90 dias.
+- Mongoose aplica `min`/`max`/`enum` nos schemas e índices únicos parciais para evitar
+  duplicidade.
+
+## 7. Cabeçalhos e erros
+
+- `x-powered-by` desabilitado.
+- CORS restrito em produção a domínios oficiais, previews Vercel do projeto e `CORS_ORIGINS`.
+- `errorHandler` evita vazar stack trace: respostas genéricas em 500, 400 para JSON inválido e
+  409 para duplicidade Mongo.
+- `express.json({ limit: '2mb' })` limita o tamanho do corpo.
+
+## 8. Boas práticas de operação
+
+- Rotacionar `JWT_KEY`, `TOKEN_ENCRYPTION_KEY`, `PAYMENT_WEBHOOK_SECRET`, `META_APP_SECRET` e
+  `CRON_SECRET` em caso de suspeita. Trocar `TOKEN_ENCRYPTION_KEY` exige recriptografar os
+  tokens existentes (ou recadastrar as contas sociais).
+- Monitorar `tb_webhookQueue` (`failed`), `tb_webhookEvents` pendentes e logs de e-mail não
+  entregue.
+- Habilitar backups no MongoDB Atlas e alertas de acesso.
