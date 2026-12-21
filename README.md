@@ -155,5 +155,13 @@ O fluxo de revisão está em `../docs/REVISAO_CODIGO.md`.
   `X-Cakto-Signature` (ou fallback `secret` do corpo). Sem `CAKTO_WEBHOOK_SECRET` → `503`.
 - Plano concedido vem do mapeamento local `tb_caktoMappings` (oferta > produto; somente
   `criador`, `pro`, `agencia`). Sem mapeamento ativo → `FAILED (unmapped-product)`.
+- No boot, `ensureDefaultCaktoMappings()` insere uma única vez (marcador em `tb_appMigrations`)
+  os 6 mapeamentos padrão dos 3 planos DMGo (oferta + produto de cada): Criador
+  `vfad4pv` / `8c521471-a9a0-407e-8a76-d9030530e3d9`, Pro `yovsxai` /
+  `1d27bc31-a4c5-401f-9afc-40b2c7dbfc84`, Agência `xf3pcdd` /
+  `33d7da20-745c-4dcd-8a04-4e1beac5f7bf`. Se o admin editar/desativar/excluir, o boot não recria.
 - Admin em `/api/v1/payments/cakto`: status, eventos (listar/detalhe/reprocessar/excluir) e
   mapeamentos. Documentação completa em [`docs/INTEGRACAO_CAKTO.md`](docs/INTEGRACAO_CAKTO.md).
+- Produção: modelo em `.env.production.example` (`PUBLIC_API_URL=https://api.dmgo.com.br`,
+  `FRONT_URL=https://dmgo.com.br`, webhook Cakto
+  `https://api.dmgo.com.br/api/v1/payments/webhooks/cakto`).

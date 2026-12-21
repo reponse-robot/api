@@ -8,6 +8,7 @@ import { connectDB } from './providers/mongoose.ts'
 import router from './router.ts'
 import { migratePlanCatalog } from './modules/catalog/catalogSeed.ts'
 import { migrateUserTypes } from './modules/users/userMigration.ts'
+import { ensureDefaultCaktoMappings } from './modules/payments/cakto/caktoDefaultMappings.ts'
 import { expireOverdueSubscriptions } from './modules/plans/subscriptionExpirationService.ts'
 import { clearExpiredEmailVerificationTokens } from './modules/auth/authService.ts'
 import { startQueueWorker, stopQueueWorker } from './modules/queue/queueWorker.ts'
@@ -52,6 +53,7 @@ const ensureDbForWebhook = asyncHandler(async (_req, _res, next) => {
   await connectDB()
   await migratePlanCatalog()
   await migrateUserTypes()
+  await ensureDefaultCaktoMappings()
   next()
 })
 app.post(
@@ -79,6 +81,7 @@ app.use(async (_req, _res, next) => {
     await connectDB()
     await migratePlanCatalog()
     await migrateUserTypes()
+    await ensureDefaultCaktoMappings()
     next()
   } catch (error) {
     next(error)
@@ -132,6 +135,7 @@ if (!isServerless) {
     .then(async () => {
       await migratePlanCatalog()
       await migrateUserTypes()
+      await ensureDefaultCaktoMappings()
       // Verificação de validade no boot + uma vez por dia (dev/servidor fixo).
       void expireOverdueSubscriptions().catch((error) => {
         console.error('[assinaturas] falha na verificação inicial:', error)
@@ -194,7 +198,8 @@ if (!isServerless) {
         }
       })
     })
-    .catch(() => {
+    .catch((error) => {
+      console.error('[boot] falha na inicialização da API:', error)
       process.exit(1)
     })
 

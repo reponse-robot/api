@@ -23,6 +23,7 @@ API/src/modules/payments/cakto/
   caktoSignature.ts          HMAC (corpo cru) + fallback `secret` do corpo + 503 sem segredo
   caktoPayload.ts            normalização (objeto/array V2), allowlist, extração, classificação de eventos, chave idempotente, datas
   caktoPlanResolver.ts       resolução oferta > produto; allowlist criador|pro|agencia
+  caktoDefaultMappings.ts    seed único dos mapeamentos padrão (offer + product) dos 3 planos DMGo
   caktoMappingRepository.ts  CRUD do catálogo local (tb_caktoMappings)
   caktoEventRepository.ts    log/idempotência/claim (`processingAt` + `claimToken`)/listagem/retry/exclusão/expurgo
   caktoProcessorCore.ts      núcleo testável (deps injetáveis): locks, claim, e-mail com timeout, efeitos de domínio, reconciliação
@@ -33,6 +34,7 @@ API/src/modules/payments/cakto/
 API/src/domains/schemas/
   tb_caktoEvents.ts          log idempotente dos eventos (payload sanitizado)
   tb_caktoMappings.ts        mapeamento produto/oferta Cakto → plano pago
+  tb_appMigrations.ts        marcador de seed/migração única (ex.: mapeamentos padrão Cakto)
 API/src/server.ts            monta POST/GET /api/v1/payments/webhooks/cakto ANTES do express.json()
 API/scripts/dev-gateway.mjs  gateway local same-site opcional (npm run dev:gateway)
 ```
@@ -41,7 +43,7 @@ O webhook é montado em `server.ts` **antes** do `express.json()` com:
 
 - limiter dedicado (`rateLimit` em memória, 1000 req/min por IP);
 - `express.raw({ type: () => true, limit: '256kb' })` — o HMAC usa o corpo cru (bytes recebidos);
-- middleware de conexão/migrações (`connectDB`, `migratePlanCatalog`, `migrateUserTypes`);
+- middleware de conexão/migrações (`connectDB`, `migratePlanCatalog`, `migrateUserTypes`, `ensureDefaultCaktoMappings`);
 - `CaktoController.receive`.
 
 Rotas admin ficam no `router.ts` em `/api/v1/payments/cakto`, todas com `authMiddleware + requireAdmin`.
@@ -258,6 +260,25 @@ Schema `tb_caktoMappings`:
 | timestamps | `createdAt` / `updatedAt` |
 
 Índice único `(kind, externalId)`.
+
+**Mapeamentos padrão dos planos DMGo (20/12/2026):**
+
+No boot (e no primeiro request em serverless), `ensureDefaultCaktoMappings()` insere os
+mapeamentos abaixo **uma única vez por banco**, controlado pelo marcador
+`cakto-default-mappings-dmgo-v1` em `tb_appMigrations`. Se o admin editar, desativar ou excluir
+um mapeamento depois, o boot não recria nem sobrescreve. Cadastramos `offer` **e** `product`
+para cada plano porque o payload pode trazer `offer.id` (short id da oferta, ex.: `vfad4pv`) e/ou
+`product.id` (UUID do produto exibido no painel da Cakto); na resolução a oferta tem prioridade.
+
+| Plano | Oferta (`offer.id`) | Produto (`product.id`) | Link de checkout |
+| --- | --- | --- | --- |
+| Criador | `vfad4pv` | `8c521471-a9a0-407e-8a76-d9030530e3d9` | `https://pay.cakto.com.br/vfad4pv_1515405` |
+| Pro | `yovsxai` | `1d27bc31-a4c5-401f-9afc-40b2c7dbfc84` | `https://pay.cakto.com.br/yovsxai_1515432` |
+| Agência | `xf3pcdd` | `33d7da20-745c-4dcd-8a04-4e1beac5f7bf` | `https://pay.cakto.com.br/xf3pcdd_1515453` |
+
+Os mesmos links são o padrão dos CTAs do front (`FRONT/src/lib/checkout.ts`, sobrescrevíveis por
+`VITE_CHECKOUT_CRIADOR/PRO/AGENCIA` em `FRONT/.env` ou `FRONT/.env.production`). O webhook de
+produção deve ser cadastrado na Cakto como `https://api.dmgo.com.br/api/v1/payments/webhooks/cakto`.
 
 **Resolução (fail-closed):**
 

@@ -67,8 +67,9 @@ nova URL e faça login novamente; a sessão OAuth pendente continua válida até
 | `MONGO_ENVIRONMENT` | `comentou` | nome do banco no formato Atlas |
 
 A conexão em `providers/mongoose.ts` é cacheada entre invocações (compatível com serverless).
-No boot e a cada invocação, `migratePlanCatalog()` e `migrateUserTypes()` são executados antes
-das rotas.
+No boot e a cada invocação, `migratePlanCatalog()`, `migrateUserTypes()` e
+`ensureDefaultCaktoMappings()` são executados antes das rotas (o seed de mapeamentos Cakto é
+idempotente e roda uma única vez por banco, via marcador em `tb_appMigrations`).
 
 ## 3. Meta (Instagram/Facebook)
 
@@ -202,18 +203,21 @@ QUEUE_WORKER_ENABLED=true
 
 ## 9. Produção — checklist
 
+> Modelo pronto em **`API/.env.production.example`** (front `https://dmgo.com.br`, API
+> `https://api.dmgo.com.br`, CORS, redirect OAuth e webhook Cakto já nos domínios de produção).
+> No front, **`FRONT/.env.production`** define `VITE_API_URL=https://api.dmgo.com.br` e os links
+> de checkout Cakto (também embutidos como padrão em `src/lib/checkout.ts`).
+
 - [ ] `JWT_KEY` forte e exclusivo (também assina o `state` do OAuth)
 - [ ] `TOKEN_ENCRYPTION_KEY` de 32 bytes
-- [ ] `PUBLIC_API_URL` público HTTPS (sem barra final)
+- [ ] `ENVIRONMENT=PRODUCTION`, `FRONT_URL=https://dmgo.com.br`, `PUBLIC_API_URL=https://api.dmgo.com.br` e `SHORT_DOMAIN=https://dmgo.com.br`
 - [ ] `META_APP_ID`, `META_APP_SECRET` e `META_WEBHOOK_VERIFY_TOKEN`
-- [ ] `META_OAUTH_REDIRECT_URI` explícito e **HTTPS** (`https://<API>/api/v1/social-accounts/oauth/callback`), idêntico ao app da Meta (sem ele e sem `PUBLIC_API_URL` o OAuth fica desabilitado em produção)
-- [ ] Front e API no mesmo site (ex.: `dmgo.com.br` + `api.dmgo.com.br`) para o cookie `SameSite=Lax` do OAuth; CORS com `credentials: true` e front com `credentials: 'include'` (já no código)
+- [ ] `META_OAUTH_REDIRECT_URI=https://api.dmgo.com.br/api/v1/social-accounts/oauth/callback`, idêntico ao app da Meta
+- [ ] Front e API no mesmo site (`dmgo.com.br` + `api.dmgo.com.br`) para o cookie `SameSite=Lax` do OAuth; CORS com `credentials: true` e front com `credentials: 'include'` (já no código)
 - [ ] `META_LOGIN_CONFIG_ID` do Login for Business (ou `META_OAUTH_SCOPES` revisados)
-- [ ] `CAKTO_WEBHOOK_SECRET` configurado e URL do webhook cadastrada no painel da Cakto (em `PRODUCTION` o fallback body secret já fica desligado por padrão; use `CAKTO_ALLOW_BODY_SECRET=true` apenas se necessário)
-- [ ] Mapeamentos produto/oferta → plano (`criador`/`pro`/`agencia`) cadastrados no admin
+- [ ] `CAKTO_WEBHOOK_SECRET` configurado e webhook `https://api.dmgo.com.br/api/v1/payments/webhooks/cakto` cadastrado no painel da Cakto (em `PRODUCTION` o fallback body secret já fica desligado por padrão; use `CAKTO_ALLOW_BODY_SECRET=true` apenas se necessário)
+- [ ] Mapeamentos produto/oferta → plano (`criador`/`pro`/`agencia`) ativos: os 6 padrão (oferta + produto de cada plano) são inseridos no boot; confira em `/gestao → Fila e webhooks`
 - [ ] `CRON_SECRET` (e, se usar `PAYMENT_WEBHOOK_SECRET` para crons, defina-o também)
-- [ ] `FRONT_URL=https://dmgo.com.br` (nunca localhost)
-- [ ] `SHORT_DOMAIN` público apontando para a API/domínio curto
-- [ ] Provedor de e-mail configurado (Resend ou SMTP)
+- [ ] Provedor de e-mail configurado (Resend ou SMTP) com o remetente `DMGo <no-reply@dmgo.com.br>`
 - [ ] `CLICK_IP_SALT` próprio
 - [ ] MongoDB Atlas com backup e índice único criados
