@@ -11,6 +11,13 @@ import { checkAccountHealth, type MetaAccountToken } from '../../providers/metaG
 import { checkAccountQuota, toPublicAccount } from './socialAccountService.ts'
 import { acquireUserLock } from './userLockService.ts'
 import { subscribeInstagramWebhooksBestEffort } from './socialAccountWebhookService.ts'
+import {
+  MetaPostsError,
+  SocialPostResolveError,
+  fetchAccountPosts,
+  resolveSocialPost,
+  type MetaPostsPlatform,
+} from '../../providers/metaPosts.ts'
 
 const PLATFORMS: SocialPlatform[] = ['INSTAGRAM', 'FACEBOOK', 'TIKTOK']
 
@@ -29,6 +36,19 @@ function parseDate(value: unknown): Date | null | undefined {
 function parseMetadata(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   return { ...(value as Record<string, unknown>) }
+}
+
+function readAccountToken(accessTokenEnc: string): string | null {
+  try {
+    const token = decryptToken(accessTokenEnc).trim()
+    return token || null
+  } catch {
+    return null
+  }
+}
+
+function isPostsPlatform(platform: string): platform is MetaPostsPlatform {
+  return platform === 'INSTAGRAM' || platform === 'FACEBOOK'
 }
 
 export default class SocialAccountController {
@@ -200,6 +220,111 @@ export default class SocialAccountController {
       .findOneAndUpdate({ id: accountId, userId }, { $set: patch }, { new: true })
       .lean()
     return sendData(res, toPublicAccount(updated as unknown as ISocialAccount))
+  }
+
+  /** Lista os posts recentes da conta (Instagram `/media`, Facebook `/posts`). */
+  static async posts(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const accountId = str(req.params['accountId'])
+
+    const found = await tb_socialAccounts.findOne({ id: accountId, userId }).lean()
+    if (!found) return sendError(res, 404, 'Conta social não encontrada.')
+    if (!isPostsPlatform(found.platform)) {
+      return sendError(
+        res,
+        400,
+        'A listagem de posts está disponível apenas para contas do Instagram e do Facebook.',
+        { code: 'POSTS_PLATFORM_UNSUPPORTED' },
+      )
+    }
+
+    const accessToken = readAccountToken(found.accessTokenEnc)
+    if (!accessToken) {
+      return sendError(
+        res,
+        422,
+        'Token da conta inválido ou indisponível. Reconecte a conta para carregar os posts.',
+        { code: 'SOCIAL_ACCOUNT_TOKEN_INVALID' },
+      )
+    }
+
+    const rawLimit = Number(req.query['limit'])
+    const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, Math.floor(rawLimit))) : 25
+
+    try {
+      const result = await fetchAccountPosts({
+        platform: found.platform,
+        externalId: found.externalId,
+        accessToken,
+        limit,
+      })
+      return sendData(res, result)
+    } catch (error) {
+      const message =
+        error instanceof MetaPostsError
+          ? error.message
+          : 'Não foi possível carregar os posts recentes da conta. Tente novamente em instantes.'
+      return sendError(res, 502, message, { code: 'META_POSTS_FETCH_FAILED' })
+    }
+  }
+
+  /** Resolve link completo do post (ou ID puro) para o ID externo do webhook. */
+  static async resolvePost(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const accountId = str(req.params['accountId'])
+
+    const found = await tb_socialAccounts.findOne({ id: accountId, userId }).lean()
+    if (!found) return sendError(res, 404, 'Conta social não encontrada.')
+    if (!isPostsPlatform(found.platform)) {
+      return sendError(
+        res,
+        400,
+        'A resolução de posts está disponível apenas para contas do Instagram e do Facebook.',
+        { code: 'POSTS_PLATFORM_UNSUPPORTED' },
+      )
+    }
+
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? (req.body as Record<string, unknown>)
+      : {}
+    const url = str(body['url'])
+    if (!url) {
+      return sendError(res, 400, 'Informe o link ou ID do post.', { code: 'INVALID_POST_URL' })
+    }
+    if (url.length > 2000) {
+      return sendError(res, 400, 'Link do post muito longo.', { code: 'INVALID_POST_URL' })
+    }
+
+    const accessToken = readAccountToken(found.accessTokenEnc)
+    if (!accessToken) {
+      return sendError(
+        res,
+        422,
+        'Token da conta inválido ou indisponível. Reconecte a conta para resolver o post.',
+        { code: 'SOCIAL_ACCOUNT_TOKEN_INVALID' },
+      )
+    }
+
+    try {
+      const resolved = await resolveSocialPost({
+        platform: found.platform,
+        accountExternalId: found.externalId,
+        accessToken,
+        url,
+      })
+      return sendData(res, resolved)
+    } catch (error) {
+      if (error instanceof SocialPostResolveError) {
+        return sendError(res, error.status, error.message, { code: error.code })
+      }
+      const message =
+        error instanceof MetaPostsError
+          ? error.message
+          : 'Não foi possível consultar os posts da conta agora. Tente novamente em instantes.'
+      return sendError(res, 502, message, { code: 'META_POSTS_FETCH_FAILED' })
+    }
   }
 
   static async healthCheck(req: Request, res: Response): Promise<Response> {

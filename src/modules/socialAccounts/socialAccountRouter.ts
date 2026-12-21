@@ -41,6 +41,8 @@ router.delete('/oauth/session/:sessionId', asyncHandler(SocialAccountOAuthContro
 
 router.get('/', asyncHandler(SocialAccountController.list))
 router.post('/', asyncHandler(SocialAccountController.create))
+router.get('/:accountId/posts', asyncHandler(SocialAccountController.posts))
+router.post('/:accountId/resolve-post', asyncHandler(SocialAccountController.resolvePost))
 router.put('/:accountId', asyncHandler(SocialAccountController.update))
 router.post('/:accountId/health-check', asyncHandler(SocialAccountController.healthCheck))
 router.post('/:accountId/subscribe-webhook', asyncHandler(SocialAccountController.subscribeWebhook))

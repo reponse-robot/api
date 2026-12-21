@@ -83,6 +83,49 @@ Isso permite testar toda a fila FIFO, cota, spintax, links e logs sem um app Met
 Durante o processamento da fila, erros de token (códigos 190/102) também marcam a conta como
 `needs_reconnect`; um envio bem-sucedido posterior restaura `connected` e limpa `lastError`.
 
+## 5.1 Posts recentes e resolução de link do post (Instagram/Facebook)
+
+Para a automação por post específico o usuário pode colar o link completo do post (ou escolher
+um post recente), em vez de descobrir o ID externo usado pelo webhook (`value.media.id` no
+Instagram, `value.post_id` no Facebook):
+
+| Endpoint | Comportamento |
+| --- | --- |
+| `GET /api/v1/social-accounts/:accountId/posts?limit=25` | Instagram: `GET /<v>/{externalId}/media?fields=id,caption,media_type,permalink,thumbnail_url,timestamp`; Facebook: `GET /<v>/{externalId}/posts?fields=id,message,permalink_url,created_time`; `limit` 1..50; retorna `{ platform, posts: [{ id, caption, mediaType, permalink, thumbnailUrl, timestamp }] }` |
+| `POST /api/v1/social-accounts/:accountId/resolve-post` | body `{ url }`; aceita ID puro (`matchedBy:'id'`) ou link completo; retorna `{ postId, matchedBy, permalink?, caption?, mediaType?, timestamp? }` |
+
+Regras de resolução:
+
+- **Instagram:** extrai o shortcode de `/p/<code>`, `/reel/<code>` e `/tv/<code>` (com/sem barra
+  final/query, `instagram.com` e subdomínios). Estratégia principal: buscar os posts recentes
+  (`/{ig-user-id}/media?fields=id,permalink,...&limit=100`, paginado até 2–3 páginas com
+  allowlist de host) e casar o shortcode do `permalink` (`matchedBy:'permalink'`). Fallback
+  documentado: converter shortcode → media ID pelo alfabeto base64 custom
+  (`A-Z a-z 0-9 - _`, `id = id * 64 + index` com `BigInt`) e validar com
+  `GET /{mediaId}?fields=id,permalink` (`matchedBy:'shortcode'`); se a validação falhar/404,
+  `422 POST_NOT_FOUND` pedindo para usar o ID ou um post recente. O fallback de shortcode não é
+  fonte oficial da Meta.
+- **Facebook:** extrai de `/posts/<id>`, `/permalink.php?story_fbid=<postId>&id=<pageId>` e
+  `/photo.php?fbid=<postId>`. Tenta casar por ID/permalink com
+  `GET /{page-id}/posts?fields=id,message,permalink_url,created_time&limit=100`; se não casar
+  (ou a listagem falhar por falta de permissão — o endpoint não quebra), usa o fallback:
+  ID já com `_` é mantido; ID numérico curto é combinado como `<pageId>_<postId>` usando o `id`
+  da URL (`permalink.php`) ou o `externalId` da conta (`matchedBy:'url'`).
+  `/posts/...` sem permissão/usuário comum pode não estar disponível; a resposta é erro amigável
+  (`400 INVALID_POST_URL` para link não reconhecido ou `422 POST_NOT_FOUND`).
+- **Limitações:** posts de **anúncios dark** (dark ads/preview) e conteúdos que não aparecem em
+  `/media`/`/posts` (ex.: sem permissão de Página, arquivados ou restritos) podem não ser
+  listados; nesses casos use o ID do post/manual ou o link que case por fallback. Tokens nunca
+  aparecem em resposta/log/erro; erros da Meta → `502 META_POSTS_FETCH_FAILED` com mensagem
+  sanitizada (plataforma não suportada → `400 POSTS_PLATFORM_UNSUPPORTED`; token inválido →
+  `422 SOCIAL_ACCOUNT_TOKEN_INVALID`).
+
+No front (`/automacoes`), o modal troca o campo “ID do post” por **“Post específico
+(opcional)”** (aceita link completo ou ID), com botão **Usar este link** (e resolução automática
+ao sair do campo), preview do post identificado e seletor **“Selecionar dos últimos posts”**
+(caption resumida + data + tipo). Falha na resolução não salva link cru como `postExternalId` e
+mostra mensagem inline; falha ao carregar posts recentes mantém o campo manual disponível.
+
 ## 6. Permissões e configuração no app da Meta (produção)
 
 O passo a passo completo (casos de uso “Gerenciar mensagens e conteúdo no Instagram” e
@@ -142,6 +185,10 @@ Review e variáveis) está em [`META_OAUTH.md`](META_OAUTH.md). Resumo:
   tolerante `/me/instagram_accounts`). Instagram Basic Display não é usado (não permite
   comentários/DMs). O fallback legado `/me/instagram_accounts` depende do endpoint existir para
   o tipo de app; no Unified Login a fonte principal é `assigned_instagram_accounts`.
+- A listagem/resolução de posts (`/posts`, `/resolve-post`) depende das permissões de leitura da
+  conta (`instagram_basic`/`pages_read_engagement` etc.); anúncios dark e posts fora de
+  `/media`/`/posts` podem não ser encontrados — use ID/link ou selecione um post recente. Para
+  Facebook, falha de permissão na listagem não impede o fallback por ID combinado da URL.
 - Envios reais e autorização de usuários externos dependem das permissões e da revisão do app
   na Meta (App Review / modo Live); em modo Development só contas com papel no app autorizam.
 - TikTok permanece apenas como marcador de plano (`tiktokBeta`) até a integração oficial.

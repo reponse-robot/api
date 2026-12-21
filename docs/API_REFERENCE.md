@@ -69,6 +69,8 @@ Regras: admin não remove o próprio tipo admin nem bloqueia a si mesmo; e-mail 
 | PUT | `/social-accounts/:accountId` | `{ username?, isActive?, accessToken?, refreshToken?, tokenExpiresAt?, metadata? }` |
 | POST | `/social-accounts/:accountId/health-check` | valida token na Graph API e atualiza `healthStatus` |
 | POST | `/social-accounts/:accountId/subscribe-webhook` | autenticado (dono) + `socialAccounts`; só conta `INSTAGRAM` com token válido. Chama `POST /<v>/{ig-user-id}/subscribed_apps` (`subscribed_fields=comments,messages` no corpo form-urlencoded), atualiza `metadata.webhookSubscribedAt` (ISO) e limpa `webhookSubscriptionError`; retorna `{ account, ok: true, detail }`. Conta não-Instagram → `400 WEBHOOK_SUBSCRIPTION_UNSUPPORTED`; token inválido → `422 INSTAGRAM_TOKEN_INVALID`; falha na Meta → `502 WEBHOOK_SUBSCRIPTION_FAILED` com mensagem sanitizada e metadata de erro persistida |
+| GET | `/social-accounts/:accountId/posts?limit=25` | autenticado (dono) + `socialAccounts`; `limit` 1..50 (default 25). `INSTAGRAM`: `GET /<v>/{externalId}/media?fields=id,caption,media_type,permalink,thumbnail_url,timestamp&limit=...`; `FACEBOOK`: `GET /<v>/{externalId}/posts?fields=id,message,permalink_url,created_time&limit=...`. Retorna `{ platform, posts: [{ id, caption, mediaType, permalink, thumbnailUrl, timestamp }] }` (FB: `caption=message`, `permalink=permalink_url`, `timestamp=created_time`; `mediaType`/`thumbnailUrl` null). Nunca retorna token. Plataforma não suportada (`TIKTOK`) → `400 POSTS_PLATFORM_UNSUPPORTED`; token inválido → `422 SOCIAL_ACCOUNT_TOKEN_INVALID`; erro da Meta/rede → `502 META_POSTS_FETCH_FAILED` com mensagem sanitizada |
+| POST | `/social-accounts/:accountId/resolve-post` | autenticado (dono) + `socialAccounts`; body `{ url }` (link completo ou ID puro). ID puro → `{ postId, matchedBy: 'id' }` sem chamar a Meta. Instagram: extrai shortcode de `/p/<code>`, `/reel/<code>`, `/tv/<code>`; casa permalink nos posts recentes (`matchedBy: 'permalink'`) ou usa fallback shortcode → media ID validado em `GET /{mediaId}?fields=id,permalink` (`matchedBy: 'shortcode'`); não achou → `422 POST_NOT_FOUND`. Facebook: extrai de `/posts/<id>`, `/permalink.php?story_fbid=...&id=...`, `/photo.php?fbid=...`, casa com posts recentes (`permalink`) ou devolve ID combinado `<pageId>_<postId>` (`matchedBy: 'url'`) mesmo se a listagem falhar (sem permissão); não reconhecido → `400 INVALID_POST_URL`. Plataforma não suportada → `400 POSTS_PLATFORM_UNSUPPORTED`; token inválido → `422 SOCIAL_ACCOUNT_TOKEN_INVALID` |
 | DELETE | `/social-accounts/:accountId` | remove a conta e as automações vinculadas |
 
 - `platform`: `INSTAGRAM` | `FACEBOOK` | `TIKTOK` (TikTok retorna 403 com aviso de beta ou exige
@@ -76,7 +78,11 @@ Regras: admin não remove o próprio tipo admin nem bloqueia a si mesmo; e-mail 
 - Criação exige `externalId` com pelo menos 3 caracteres; duplicidade `(platform, externalId)` → 409.
 - Limite de contas: `access.maxSocialAccounts` (não-admin). Acima do limite → 403.
 - `metadata.instagramBusinessId` é usado no loop guard; `metadata.mock=true` simula envios.
-- Tokens são criptografados com AES-256-GCM e nunca retornados.
+- Tokens são criptografados com AES-256-GCM e nunca retornados. `GET /posts` e `POST /resolve-post`
+  usam o token descriptografado da conta apenas em `access_token` da query da Graph API (nunca
+  em log/erro). O fallback shortcode → media ID do Instagram é o alfabeto base64 custom
+  (`A-Z a-z 0-9 - _`, `id = id * 64 + index`), não a fonte principal; a fonte principal é o
+  permalink dos posts recentes.
 
 ### OAuth oficial da Meta (`/social-accounts/oauth`) — recurso `socialAccounts`
 

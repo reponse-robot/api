@@ -21,6 +21,11 @@ disponível como opção secundária **“Conexão manual (avançado)”**.
   `/me/accounts` (Páginas + IG vinculado) e `/me/instagram_accounts` como fallback.
 - Contas criadas no mesmo formato do modo manual (`tb_socialAccounts`), então `health-check`,
   webhook `/api/v1/social-accounts/webhooks/meta` e o worker da fila funcionam sem alteração.
+- **Posts recentes e link do post:** com o token da conta (Unified Login/Facebook), os endpoints
+  `GET /social-accounts/:accountId/posts` e `POST /social-accounts/:accountId/resolve-post`
+  permitem escolher posts recentes ou colar o link completo (`/p/`, `/reel/`, `/tv/` no Instagram;
+  `/posts/`, `/permalink.php`, `/photo.php` no Facebook) e obter o ID externo usado pelo webhook.
+  Detalhes, fallback de shortcode e limitações em [`META_GRAPH.md`](META_GRAPH.md) (§5.1).
 - **Inscrição automática em webhooks (Unified Login):** ao criar/reconectar uma conta
   `INSTAGRAM` (OAuth `complete` ou criação manual), o servidor chama best-effort
   `POST /<versão>/{ig-user-id}/subscribed_apps` com `subscribed_fields=comments,messages` e o
