@@ -178,8 +178,12 @@ test('e-mails usam a marca DMGo, slogan, rodapé e escapam HTML', async () => {
     assert.match(html, /dmgo\.com\.br/)
     assert.match(html, /Este é um e-mail automático/)
   }
-  assert.match(reset, /contato@dmgo\.com\.br/)
-  assert.match(verify, /contato@dmgo\.com\.br/)
+  assert.match(reset, /https:\/\/wa\.me\/5599984082145/)
+  assert.match(reset, /WhatsApp \+55 \(99\) 98408-2145/)
+  assert.match(verify, /https:\/\/wa\.me\/5599984082145/)
+  assert.match(verify, /WhatsApp \+55 \(99\) 98408-2145/)
+  assert.ok(!reset.includes('contato@dmgo.com.br'))
+  assert.ok(!verify.includes('contato@dmgo.com.br'))
   assert.match(verify, /30 minutos/)
 
   const weekly = buildWeeklySummaryEmailHtml({

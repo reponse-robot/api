@@ -11,6 +11,12 @@ function supportEmail(): string {
   return env.SUPPORT_EMAIL
 }
 
+function supportWhatsAppLink(): string {
+  const url = env.SUPPORT_WHATSAPP_URL
+  const label = `WhatsApp ${escapeHtml(env.SUPPORT_WHATSAPP)}`
+  return `<a href="${escapeHtml(url)}" style="color:${BRAND};font-weight:700;text-decoration:underline">${label}</a>`
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -126,7 +132,7 @@ export function buildPasswordResetEmailHtml(name: string, url: string): string {
       Se você não fez esse pedido, ignore este e-mail — sua senha continua a mesma.
     </p>
     <p style="margin:16px 0 0;color:${MUTED};font-size:13px">
-      Precisa de ajuda? Fale com a gente: ${supportEmail()}
+      Precisa de ajuda? Fale com a gente no ${supportWhatsAppLink()}.
     </p>
   `)
 }
@@ -144,7 +150,7 @@ export function buildEmailVerificationEmailHtml(name: string, url: string): stri
       Se você não criou essa conta, ignore este e-mail — nada será ativado.
     </p>
     <p style="margin:16px 0 0;color:${MUTED};font-size:13px">
-      Precisa de ajuda? Fale com a gente: ${supportEmail()}
+      Precisa de ajuda? Fale com a gente no ${supportWhatsAppLink()}.
     </p>
   `)
 }
@@ -203,7 +209,7 @@ export function buildAccessCredentialsEmailHtml(input: {
       </span>
     </p>
     <p style="margin:0;color:${MUTED};font-size:13px">
-      Se você não reconhece esta compra, fale com a gente: ${supportEmail()}
+      Se você não reconhece esta compra, fale com a gente no ${supportWhatsAppLink()}.
     </p>
   `)
 }

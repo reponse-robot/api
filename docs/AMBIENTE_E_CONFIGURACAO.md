@@ -166,7 +166,9 @@ Detalhes completos (HMAC, payload, allowlist, mapeamento, admin API) em
 | `ADMIN_EMAILS` | `pedroorf@gmail.com` | e-mails promovidos a admin; o dono recebe `pro` + `manualAccess` |
 | `ADMIN_STRICT` | `false` | `true` rebaixa qualquer admin fora de `ADMIN_EMAILS` |
 | `ADMIN_NOTIFY_EMAIL` | `SUPPORT_EMAIL` | destino de alertas administrativos |
-| `SUPPORT_EMAIL` | `contato@dmgo.com.br` | e-mail de suporte exibido |
+| `SUPPORT_EMAIL` | `contato@dmgo.com.br` | destino interno de alertas administrativos |
+| `SUPPORT_WHATSAPP` | `+55 (99) 98408-2145` | número exibido nos textos de suporte |
+| `SUPPORT_WHATSAPP_URL` | `https://wa.me/5599984082145` | link do WhatsApp usado nos e-mails |
 
 ## 7. E-mail transacional
 
@@ -184,7 +186,9 @@ console e devolvidos em campos `dev*` da resposta. Em produção, o cadastro é 
 houver provedor configurado (`isEmailConfigured`).
 
 Identidade dos e-mails: marca **DMGo**, cores `#0d9488` (teal), `#2563eb` (azul) e `#f59e0b`
-(âmbar), remetente `no-reply@dmgo.com.br`, suporte `contato@dmgo.com.br`.
+(âmbar), remetente `no-reply@dmgo.com.br`, suporte pelo WhatsApp **+55 (99) 98408-2145**
+(`https://wa.me/5599984082145`). `SUPPORT_EMAIL` permanece apenas como destino interno dos
+alertas administrativos.
 
 ## 8. Exemplo mínimo de `.env` local
 

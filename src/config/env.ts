@@ -171,6 +171,8 @@ export const env = {
 
   // E-mail transacional.
   SUPPORT_EMAIL: process.env['SUPPORT_EMAIL'] || 'contato@dmgo.com.br',
+  SUPPORT_WHATSAPP: process.env['SUPPORT_WHATSAPP'] || '+55 (99) 98408-2145',
+  SUPPORT_WHATSAPP_URL: process.env['SUPPORT_WHATSAPP_URL'] || 'https://wa.me/5599984082145',
   EMAIL_PROVIDER: (process.env['EMAIL_PROVIDER'] || '').toLowerCase(),
   RESEND_API_KEY: process.env['RESEND_API_KEY'] || '',
   EMAIL_FROM: process.env['EMAIL_FROM'] || 'DMGo <no-reply@dmgo.com.br>',
