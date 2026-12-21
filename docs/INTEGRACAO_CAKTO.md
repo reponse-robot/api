@@ -10,7 +10,7 @@
 | **Fail-closed** | Sem `CAKTO_WEBHOOK_SECRET` o webhook responde `503` e não processa. Produto/oferta sem mapeamento ativo → `FAILED (unmapped-product)` e **nada é concedido**. |
 | **"Quem manda é o código"** | O plano concedido vem **somente** do mapeamento local em `tb_caktoMappings` (`offer.id` tem prioridade sobre `product.id`). Nunca do nome do produto, do nome da oferta ou do valor pago. |
 | **Só os 3 planos pagos** | O mapeamento só aceita `criador`, `pro` ou `agencia` (planos pagos ativos de `tb_plans`). `free` e planos não previstos são recusados pela API. `free` é apenas o sentinela interno de "sem plano / sem acesso" (não há plano gratuito). |
-| **Registro completo** | Comprador sem conta é criado já com o plano pago, `status=active`, `emailVerified=true`, senha forte aleatória (`generatePassword`) e e-mail de credenciais (`sendAccessCredentialsEmail`). |
+| **Registro completo** | Comprador sem conta é criado com o plano pago, `status=inactive`, `emailVerified=false`, `planSource=webhook`, e recebe e-mail de validação (`/validate?token=...`). Ao validar o e-mail, a conta é ativada e um novo e-mail com a senha gerada (`sendAccessCredentialsEmail`) é enviado. |
 | **LGPD / minimização** | Persistimos apenas a allowlist sanitizada: sem `secret`, documento (CPF/CNPJ), telefone, endereço, nascimento ou bloco de cartão/meio de pagamento. E-mail/nome são mantidos para correlação e suporte; retenção configurável. |
 | **Idempotência** | Chave única derivada por evento/pedido em `tb_caktoEvents.providerEventKey`. Reentregas e "Reprocessar" não duplicam concessão. |
 | **Gift (cortesia)** | `manualAccess=true` concede um dos planos pagos sem cobrança, sem expiração e fora do catálogo/vitrine. A revogação por `refund`/`chargeback` preserva o Gift; uma compra aprovada na Cakto ativa a assinatura paga e converte o Gift em assinatura normal (`manualAccess=false`). Detalhes em `PLANOS_E_COTAS.md` §3.1. |
@@ -325,15 +325,19 @@ Os únicos planos concedíveis pelo webhook são os 3 planos pagos comercializad
   mesmo e-mail ou pedido (`findPendingLifecycleEventIds`) e devolve `followUpIds`, que a fachada
   reenfileira/processa após a ativação — assim um estorno/cancelamento que chegou antes não deixa
   a conta paga indevidamente.
-- **E-mail de credenciais (auto-provisionamento):** o envio é aguardado dentro do processamento
-  com timeout curto de 4s (`Promise.race`); timeout/erro apenas registra log/status e **não**
-  falha a ativação. Como o processamento só conclui `PROCESSED` depois disso, o `whenIdle` do
-  webhook/serverless e o `process`/`retry` do admin também aguardam o envio (ou o timeout).
+- **E-mail de validação (auto-provisionamento):** ao criar a conta pendente, o envio do e-mail de
+  validação (`sendEmailVerificationEmail`) é aguardado dentro do processamento com timeout curto
+  de 4s (`Promise.race`); timeout/erro apenas registra log/status e **não** falha a ativação. Como
+  o processamento só conclui `PROCESSED` depois disso, o `whenIdle` do webhook/serverless e o
+  `process`/`retry` do admin também aguardam o envio (ou o timeout). A senha só é gerada e
+  enviada após `POST /auth/verify-email`.
 - **Efeitos no domínio** (reaproveitando `tb_users`, `tb_plans`, `tb_subscriptions`):
   - **Ativação/renovação:** valida plano pago ativo; se o e-mail não tem conta, cria usuário
-    `active`, `emailVerified=true`, `plan=<plano do mapeamento>`, `manualAccess=false`,
-    `planSource='webhook'`, senha forte aleatória (`generatePassword(14)`, hash bcrypt), envia
-    e-mail de credenciais (`sendAccessCredentialsEmail`) e avisa o admin. Cria/atualiza assinatura
+    `inactive`, `emailVerified=false`, `plan=<plano do mapeamento>`, `manualAccess=false`,
+    `planSource='webhook'`, hash de senha inutilizável e token de validação (30 min), envia
+    e-mail de validação (`sendEmailVerificationEmail`) e avisa o admin. Ao validar o e-mail, a
+    conta é ativada e uma nova senha forte é enviada por e-mail (`sendAccessCredentialsEmail`).
+    Cria/atualiza assinatura
     `provider='cakto'`, `planType`, `status='active'`, `currentPeriodStart`/`currentPeriodEnd`,
     `cancelAtPeriodEnd=false`, `lastEventAt=eventAt`. Usuário não-admin recebe `plan`,
     `manualAccess=false`, `planSource='webhook'`, `planUpdatedAt=now`. Admin tem a assinatura
@@ -426,7 +430,7 @@ eventos (incluindo `eventAt` só de campos de ocorrência), chave idempotente e 
 (oferta > produto, só `criador`/`pro`/`agencia`).
 
 `API/tests/caktoProcessor.test.ts` cobre o núcleo `CaktoProcessorCore` com repositórios/deps em
-memória (sem MongoDB real): ativação (criação de conta + assinatura + e-mail aguardado), renovação,
+memória (sem MongoDB real): ativação (criação de conta pendente + assinatura + e-mail de validação aguardado), renovação,
 cancelamento, inadimplência, refund/chargeback, `manualAccess` preservado, admin preservado,
 `stale-event` (com e sem timestamp explícito), retry idempotente, claim perdido (no-op sem efeitos
 e `markResult` com token errado sem sobrescrita), ausência de mapeamento + retry após mapear,

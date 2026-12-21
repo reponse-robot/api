@@ -6,10 +6,12 @@ import tb_users from '../../domains/schemas/tb_users.ts'
 import {
   isEmailConfigured,
   notifyAdmin,
+  sendAccessCredentialsEmail,
   sendEmailVerificationEmail,
   sendPasswordResetEmail,
 } from '../../helpers/email.ts'
-import { normalizePlanCode } from '../../constants/planAccess.ts'
+import { generatePassword } from '../../helpers/password.ts'
+import { normalizePlanCode, planLabel } from '../../constants/planAccess.ts'
 import { isAdminEmail } from '../users/adminEmails.ts'
 import type { PublicUser } from '../../types/auth.ts'
 
@@ -84,6 +86,8 @@ function hashToken(token: string): string {
 export interface AuthResult {
   token: string
   user: PublicUser
+  /** Presente na ativação por e-mail: indica se o e-mail com a senha foi entregue. */
+  passwordEmailDelivered?: boolean
 }
 
 export interface RegisterResult {
@@ -194,18 +198,60 @@ export default class AuthService {
 
     const user = found as unknown as UserRecord
     if (user.status === 'blocked') {
-      throw new AccessError(403, 'Conta bloqueada. Fale com o suporte.', 'ACCOUNT_BLOCKED')
+      throw new AccessError(403, 'Conta desativada. Fale com o suporte.', 'ACCOUNT_BLOCKED')
     }
+
+    // Ao validar o e-mail, a conta é ativada e uma NOVA senha forte é gerada
+    // e enviada por e-mail (o usuário ainda não tinha senha utilizável).
+    const newPassword = generatePassword(14)
+    const passwordHash = await bcrypt.hash(newPassword, 10)
 
     await tb_users.updateOne(
       { id: user.id },
       {
-        $set: { emailVerified: true, status: 'active', emailVerificationTokenHash: null, emailVerificationExpires: null },
+        $set: {
+          emailVerified: true,
+          status: 'active',
+          passwordHash,
+          emailVerificationTokenHash: null,
+          emailVerificationExpires: null,
+          resetTokenHash: null,
+          resetTokenExpires: null,
+        },
       },
     )
 
-    const confirmed: UserRecord = { ...user, emailVerified: true, status: 'active' }
-    return { token: signToken(confirmed), user: toPublicUser(confirmed) }
+    let passwordEmailDelivered = false
+    try {
+      const loginUrl = `${env.APP_URL.replace(/\/$/, '')}/login`
+      const result = await sendAccessCredentialsEmail(
+        user.email,
+        user.name,
+        newPassword,
+        loginUrl,
+        planLabel(user.plan),
+      )
+      passwordEmailDelivered = result.delivered
+    } catch (error) {
+      console.error(
+        '[ativação] falha ao enviar a nova senha por e-mail:',
+        error instanceof Error ? error.message : String(error),
+      )
+      notifyAdmin('Ativação concluída, mas a senha não foi entregue por e-mail', [
+        ['Nome', user.name],
+        ['E-mail', user.email],
+        ['Plano', planLabel(user.plan)],
+        ['Ação sugerida', 'Use “Esqueci a senha” ou redefina a senha no painel admin.'],
+      ])
+    }
+
+    const confirmed: UserRecord = {
+      ...user,
+      emailVerified: true,
+      status: 'active',
+      passwordHash,
+    }
+    return { token: signToken(confirmed), user: toPublicUser(confirmed), passwordEmailDelivered }
   }
 
   static async resendVerification(
@@ -256,7 +302,7 @@ export default class AuthService {
     const matches = await bcrypt.compare(input.password, user.passwordHash)
     if (!matches) throw new Error('E-mail ou senha incorretos.')
     if (user.status === 'blocked') {
-      throw new AccessError(403, 'Conta bloqueada. Fale com o suporte.', 'ACCOUNT_BLOCKED')
+      throw new AccessError(403, 'Conta desativada. Fale com o suporte.', 'ACCOUNT_BLOCKED')
     }
     if (user.emailVerified === false) {
       throw new AccessError(

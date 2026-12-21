@@ -73,7 +73,8 @@ export interface CaktoSubscriptionRecord {
 
 export interface CaktoCreatedUserResult {
   user: CaktoUserRecord
-  provisionalPassword: string
+  /** Link com o código de validação enviado por e-mail (conta nasce pendente). */
+  verificationUrl: string
 }
 
 export interface CaktoSubscriptionPatch {
@@ -142,12 +143,10 @@ export interface CaktoProcessorDeps {
     acquire(key: string): Promise<{ release: () => Promise<void> } | null>
   }
   email: {
-    sendCredentials(input: {
+    sendVerification(input: {
       email: string
       name: string
-      password: string
-      planLabel: string
-      loginUrl: string
+      verificationUrl: string
     }): Promise<{ delivered: boolean }>
     timeoutMs?: number
   }
@@ -257,18 +256,16 @@ export class CaktoProcessorCore {
     return token
   }
 
-  private async sendCredentialsSafely(input: {
+  private async sendVerificationSafely(input: {
     email: string
     name: string
-    password: string
-    planLabel: string
-    loginUrl: string
+    verificationUrl: string
   }): Promise<void> {
     const timeoutMs = Math.max(1, this.deps.email.timeoutMs ?? 4_000)
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const sendPromise = Promise.resolve()
-        .then(() => this.deps.email.sendCredentials(input))
+        .then(() => this.deps.email.sendVerification(input))
         .then((result) => ({ kind: 'sent' as const, delivered: result.delivered }))
         .catch((error: unknown) => ({
           kind: 'error' as const,
@@ -281,19 +278,19 @@ export class CaktoProcessorCore {
       if (timer) clearTimeout(timer)
       if (result.kind === 'sent') {
         this.log(
-          `[Cakto] e-mail de credenciais ${result.delivered ? 'enviado' : 'NÃO entregue'} para ${input.email}`,
+          `[Cakto] e-mail de validação ${result.delivered ? 'enviado' : 'NÃO entregue'} para ${input.email}`,
         )
       } else if (result.kind === 'timeout') {
         this.warn(
-          `[Cakto] e-mail de credenciais excedeu ${timeoutMs}ms para ${input.email}; seguindo sem bloquear`,
+          `[Cakto] e-mail de validação excedeu ${timeoutMs}ms para ${input.email}; seguindo sem bloquear`,
         )
       } else {
-        this.warn(`[Cakto] falha ao enviar e-mail de credenciais para ${input.email}: ${result.message}`)
+        this.warn(`[Cakto] falha ao enviar e-mail de validação para ${input.email}: ${result.message}`)
       }
     } catch (error) {
       if (timer) clearTimeout(timer)
       this.warn(
-        `[Cakto] falha ao enviar e-mail de credenciais: ${
+        `[Cakto] falha ao enviar e-mail de validação: ${
           error instanceof Error ? error.message : String(error)
         }`,
       )
@@ -515,20 +512,20 @@ export class CaktoProcessorCore {
     }
 
     if (created) {
-      // Aguarda o envio com timeout curto: em serverless a conta não pode
-      // ficar com senha aleatória sem o e-mail sair; timeout/erro apenas loga.
-      await this.sendCredentialsSafely({
+      // Conta criada pelo webhook nasce pendente de validação de e-mail: envia
+      // o link/código de ativação. A senha é gerada e enviada por e-mail quando
+      // o usuário validar o e-mail (POST /auth/verify-email).
+      await this.sendVerificationSafely({
         email,
         name: user.name || created.user.name || email.split('@')[0] || 'Cliente DMGo',
-        password: created.provisionalPassword,
-        planLabel: planLabel(plan),
-        loginUrl: this.deps.appLoginUrl,
+        verificationUrl: created.verificationUrl,
       })
-      this.deps.notify('Nova assinatura Cakto — conta criada automaticamente', [
+      this.deps.notify('Nova assinatura Cakto — conta aguardando validação de e-mail', [
         ['Nome', user.name || created.user.name || email],
         ['E-mail', email],
         ['Plano', planLabel(plan)],
         ['Origem', 'webhook Cakto (compra sem conta)'],
+        ['Próximo passo', 'Usuário valida o e-mail e recebe a senha por e-mail'],
       ])
     }
 

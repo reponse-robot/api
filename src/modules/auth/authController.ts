@@ -11,22 +11,14 @@ function sendAccessError(res: Response, error: unknown, fallback: string): Respo
 }
 
 export default class AuthController {
-  static async register(req: Request, res: Response): Promise<Response> {
-    const name = str(req.body['name'])
-    const email = str(req.body['email'])
-    const password = str(req.body['password'])
-
-    if (name.length < 2) return sendError(res, 400, 'Informe seu nome.')
-    if (!isEmail(email)) return sendError(res, 400, 'Informe um e-mail válido.')
-    if (password.length < 8) return sendError(res, 400, 'A senha deve ter pelo menos 8 caracteres.')
-
-    try {
-      const result = await AuthService.register({ name, email, password })
-      return sendData(res, result, 201)
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Não foi possível criar a conta.'
-      return sendError(res, 400, message)
-    }
+  static async register(_req: Request, res: Response): Promise<Response> {
+    // Contas são criadas apenas pelo admin (POST /users) ou pelo webhook da Cakto.
+    return sendError(
+      res,
+      403,
+      'O cadastro público está desativado. As contas são criadas pelo administrador ou automaticamente após a contratação de um plano.',
+      { code: 'REGISTRATION_DISABLED' },
+    )
   }
 
   static async login(req: Request, res: Response): Promise<Response> {

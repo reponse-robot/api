@@ -37,7 +37,7 @@ export async function authMiddleware(req: Request, res: Response, next: NextFunc
       return
     }
     if (user.status === 'blocked') {
-      sendError(res, 403, 'Conta bloqueada. Fale com o suporte.', { code: 'ACCOUNT_BLOCKED' })
+      sendError(res, 403, 'Conta desativada. Fale com o suporte.', { code: 'ACCOUNT_BLOCKED' })
       return
     }
     if (user.emailVerified === false) {

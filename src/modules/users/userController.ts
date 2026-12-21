@@ -1,4 +1,5 @@
 import bcrypt from 'bcrypt'
+import crypto from 'node:crypto'
 import type { Request, Response } from 'express'
 import tb_users from '../../domains/schemas/tb_users.ts'
 import tb_plans from '../../domains/schemas/tb_plans.ts'
@@ -16,9 +17,14 @@ import tb_usagePeriods from '../../domains/schemas/tb_usagePeriods.ts'
 import { authUserId, bool, isEmail, sendData, sendError, str } from '../../helpers/http.ts'
 import { toPublicUser } from '../auth/authService.ts'
 import { isPaidPlan, normalizePlanCode, planLabel } from '../../constants/planAccess.ts'
-import { isEmailConfigured, notifyAdmin, sendAccessCredentialsEmail } from '../../helpers/email.ts'
+import {
+  isEmailConfigured,
+  notifyAdmin,
+  sendAccessCredentialsEmail,
+  sendEmailVerificationEmail,
+} from '../../helpers/email.ts'
 import { generatePassword } from '../../helpers/password.ts'
-import { env } from '../../config/env.ts'
+import { env, isProduction } from '../../config/env.ts'
 import { buildUserDataBundle } from '../export/exportController.ts'
 
 interface UserRecord {
@@ -284,68 +290,76 @@ export default class UserController {
   static async create(req: Request, res: Response): Promise<Response> {
     const name = str(req.body['name'])
     const email = str(req.body['email']).toLowerCase()
-    const providedPassword = str(req.body['password'])
-    const sendCredentials = bool(req.body['sendCredentials'], false)
     const planInput = parseAdminPlanInput(req.body['plan'])
     const plan = planInput.plan
     const giftPlan = planInput.giftPlan
-    const status = USER_STATUSES.includes(str(req.body['status']) as 'active' | 'inactive' | 'blocked')
-      ? (str(req.body['status']) as 'active' | 'inactive' | 'blocked')
-      : 'active'
     let type: 'user' | 'admin' = str(req.body['type']) === 'admin' ? 'admin' : 'user'
     // Gift (Pro) nunca tem acesso administrativo.
     if (giftPlan) type = 'user'
 
     if (name.length < 2) return sendError(res, 400, 'Informe o nome do usuário.')
     if (!isEmail(email)) return sendError(res, 400, 'Informe um e-mail válido.')
-    if (providedPassword && providedPassword.length < 8) {
-      return sendError(res, 400, 'A senha deve ter pelo menos 8 caracteres.')
-    }
     if (!(await planExists(plan))) return sendError(res, 400, 'Informe um plano válido.')
     if (!USER_TYPES.includes(type)) return sendError(res, 400, 'Tipo inválido.')
 
     const existing = await tb_users.findOne({ email }).lean()
     if (existing) return sendError(res, 409, 'Já existe uma conta com este e-mail.')
 
-    // Sem senha informada pelo admin, gera uma senha forte aleatória.
-    // Por padrão o plano atribuído pelo admin é um Gift (cortesia, não expira);
+    // O plano atribuído pelo admin é Gift (cortesia, não expira) por padrão;
     // `gift: false` cria um usuário que precisará de assinatura paga para acessar.
     const gift = plan !== 'free' && (giftPlan || bool(req.body['gift'], true))
-    const generated = !providedPassword
-    const password = providedPassword || generatePassword(14)
-    const passwordHash = await bcrypt.hash(password, 10)
+
+    // A conta nasce pendente: só é ativada quando o usuário valida o e-mail.
+    // Nenhuma senha utilizável é criada agora; a senha é gerada e enviada por
+    // e-mail no momento da validação.
+    const placeholderPassword = generatePassword(24)
+    const passwordHash = await bcrypt.hash(placeholderPassword, 10)
+    const verificationToken = crypto.randomBytes(32).toString('hex')
+    const verificationTokenHash = crypto.createHash('sha256').update(verificationToken).digest('hex')
+    const verificationExpires = new Date(Date.now() + 30 * 60 * 1000)
+
     const created = await tb_users.create({
       name,
       email,
       passwordHash,
       type,
-      status,
+      status: 'inactive',
       plan,
-      emailVerified: true,
+      emailVerified: false,
+      emailVerificationTokenHash: verificationTokenHash,
+      emailVerificationExpires: verificationExpires,
       manualAccess: type !== 'admin' && gift,
       planSource: 'admin',
       planUpdatedAt: new Date(),
     })
 
-    const credentialsEmail = sendCredentials
-      ? await deliverCredentials({ name, email, password, plan })
-      : null
+    const verificationUrl = `${env.APP_URL.replace(/\/$/, '')}/validate?token=${verificationToken}`
+    let verificationSent = false
+    try {
+      const result = await sendEmailVerificationEmail(email, name, verificationUrl)
+      verificationSent = result.delivered
+    } catch (error) {
+      console.error(
+        '[admin] falha ao enviar e-mail de ativação:',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
 
     notifyAdmin('Novo cadastro (via painel admin)', [
       ['Nome', name],
       ['E-mail', email],
       ['Plano', planLabel(plan)],
       ['Tipo', type],
-      ['Senha', generated ? 'gerada automaticamente' : 'definida pelo admin'],
-      ['Credenciais por e-mail', credentialsEmail?.delivered ? 'enviadas' : 'não enviadas'],
+      ['Status', 'pendente de validação de e-mail'],
+      ['E-mail de ativação', verificationSent ? 'enviado' : 'não enviado'],
       ['Origem', 'painel admin (create)'],
     ])
 
     const response: Record<string, unknown> = {
       ...toAdminUser(created.toObject() as unknown as UserRecord),
+      verificationSent,
     }
-    if (generated) response['generatedPassword'] = password
-    if (credentialsEmail) response['credentialsEmail'] = credentialsEmail
+    if (!isProduction && !verificationSent) response['verificationUrl'] = verificationUrl
     return sendData(res, response, 201)
   }
 
