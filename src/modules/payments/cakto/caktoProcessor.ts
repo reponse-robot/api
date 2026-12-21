@@ -1,11 +1,12 @@
 import bcrypt from 'bcrypt'
+import crypto from 'node:crypto'
 import tb_users from '../../../domains/schemas/tb_users.ts'
 import tb_plans from '../../../domains/schemas/tb_plans.ts'
 import tb_subscriptions from '../../../domains/schemas/tb_subscriptions.ts'
 import type { SubscriptionStatus } from '../../../domains/schemas/tb_subscriptions.ts'
 import { env } from '../../../config/env.ts'
 import { isAllowedCaktoPlanCode, normalizeCaktoPlanCode } from './caktoPlanResolver.ts'
-import { sendAccessCredentialsEmail, notifyAdmin } from '../../../helpers/email.ts'
+import { sendEmailVerificationEmail, notifyAdmin } from '../../../helpers/email.ts'
 import { generatePassword } from '../../../helpers/password.ts'
 import { isAdminEmail } from '../../users/adminEmails.ts'
 import { acquireUserLock } from '../../socialAccounts/userLockService.ts'
@@ -56,8 +57,11 @@ const defaultDeps: CaktoProcessorDeps = {
         throw new Error('O webhook Cakto só concede os planos pagos criador, pro ou agencia.')
       }
       const plan = normalizeCaktoPlanCode(input.plan)
-      const provisionalPassword = generatePassword(14)
-      const passwordHash = await bcrypt.hash(provisionalPassword, 10)
+      const placeholderPassword = generatePassword(24)
+      const passwordHash = await bcrypt.hash(placeholderPassword, 10)
+      const verificationToken = crypto.randomBytes(32).toString('hex')
+      const verificationTokenHash = crypto.createHash('sha256').update(verificationToken).digest('hex')
+      const verificationExpires = new Date(Date.now() + 30 * 60 * 1000)
       const name = input.name || input.email.split('@')[0] || 'Cliente DMGo'
       const created = await tb_users.create({
         name,
@@ -65,15 +69,17 @@ const defaultDeps: CaktoProcessorDeps = {
         passwordHash,
         type: isAdminEmail(input.email) ? 'admin' : 'user',
         plan,
-        status: 'active',
-        emailVerified: true,
+        status: 'inactive',
+        emailVerified: false,
+        emailVerificationTokenHash: verificationTokenHash,
+        emailVerificationExpires: verificationExpires,
         manualAccess: false,
         planSource: 'webhook',
         planUpdatedAt: new Date(),
       })
       return {
         user: created.toObject() as unknown as CaktoUserRecord,
-        provisionalPassword,
+        verificationUrl: `${env.APP_URL.replace(/\/$/, '')}/validate?token=${verificationToken}`,
       }
     },
     updatePlan: async (id, plan, now) => {
@@ -126,14 +132,8 @@ const defaultDeps: CaktoProcessorDeps = {
     acquire: (key) => acquireUserLock(key),
   },
   email: {
-    sendCredentials: (input) =>
-      sendAccessCredentialsEmail(
-        input.email,
-        input.name,
-        input.password,
-        input.loginUrl,
-        input.planLabel,
-      ),
+    sendVerification: (input) =>
+      sendEmailVerificationEmail(input.email, input.name, input.verificationUrl),
     timeoutMs: 4_000,
   },
   appLoginUrl: `${env.APP_URL.replace(/\/$/, '')}/login`,

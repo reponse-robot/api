@@ -16,9 +16,9 @@ Autenticação: header `Authorization: Bearer <jwt>`.
 
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
-| POST | `/auth/register` | público | cria conta **sem plano** (sentinela `free`, sem acesso até assinar), `status=inactive`, envia verificação (validade 30 min), não devolve sessão |
+| POST | `/auth/register` | desativado | responde `403 REGISTRATION_DISABLED`: contas são criadas somente pelo admin (`POST /users`) ou pelo webhook da Cakto |
 | POST | `/auth/login` | público | retorna `{ token, user }`; 403 `EMAIL_NOT_VERIFIED` (com e-mail), `ACCOUNT_BLOCKED`, `ACCOUNT_INACTIVE` |
-| POST | `/auth/verify-email` | público | body `{ token }`; ativa a conta e retorna sessão |
+| POST | `/auth/verify-email` | público | body `{ token }`; ativa a conta (`status=active`, `emailVerified=true`), gera nova senha forte, envia e-mail com os dados de acesso (`passwordEmailDelivered` na resposta) e retorna sessão |
 | POST | `/auth/resend-verification` | público | body `{ email }`; resposta genérica, não revela existência de conta |
 | POST | `/auth/forgot-password` | público | body `{ email }`; envia link de redefinição (1h, uso único) para `/redefinir-senha?token=...`; em dev sem provedor devolve `resetUrl` |
 | POST | `/auth/reset-password` | público | body `{ token, password }`; redefine a senha e apaga `resetTokenHash`/`resetTokenExpires` atomicamente (token não pode ser reutilizado) |
@@ -29,7 +29,8 @@ admin) também limpa tokens de recuperação pendentes.
 
 Proteções: senha mínima de 8 caracteres (hash bcrypt), hash SHA-256 de tokens de
 verificação/redefinição, verificação com validade de 30 minutos, reenvio genérico (não revela
-contas), bloqueio de cadastro em produção sem provedor de e-mail configurado, rate limit em
+contas), cadastro público desativado (`403 REGISTRATION_DISABLED`; contas criadas pelo admin ou
+pelo webhook Cakto), rate limit em
 memória por IP/e-mail (`429` com `code: RATE_LIMITED` e `Retry-After`). O link de redefinição
 (`resetUrl`) só é devolvido em desenvolvimento quando o e-mail não foi entregue; em produção
 nunca sai na resposta. Contas em `ADMIN_EMAILS` já nascem `type=admin` no plano `pro` com
@@ -52,13 +53,14 @@ nunca sai na resposta. Contas em `ADMIN_EMAILS` já nascem `type=admin` no plano
 | Método | Rota | Descrição |
 | --- | --- | --- |
 | GET | `/users` | lista usuários com status, verificação, plano, tipo, criação, `manualAccess` (Gift) |
-| POST | `/users` | cria usuário já verificado/ativo: `{ name, email, password?, sendCredentials?, type, plan, gift?, status? }`; `gift` padrão `true` para plano pago (Gift/cortesia); `password` vazio gera senha forte aleatória; `sendCredentials: true` envia e-mail; retorna `generatedPassword?` e `credentialsEmail?` (`{ sent, delivered }`) |
+| POST | `/users` | cria usuário **pendente** (`status=inactive`, `emailVerified=false`): `{ name, email, type, plan, gift? }`; `gift` padrão `true` para plano pago (Gift/cortesia); envia e-mail de validação (`/validate?token=...`) e retorna `verificationSent` (e `verificationUrl` em dev sem provedor). Ao validar o e-mail o usuário é ativado e recebe a senha por e-mail. Não aceita senha inicial |
 | PUT | `/users/:userId` | atualiza `name`, `email`, `password?`, `sendCredentials?`, `generatePassword?`, `type`, `plan`, `gift?` (Gift/cortesia; omitido preserva o Gift ao editar o mesmo plano), `status`; com `sendCredentials: true` e senha vazia gera nova senha forte e envia por e-mail; retorna extras `generatedPassword?`/`credentialsEmail?` |
 | PATCH | `/users/:userId/password` | body `{ newPassword?, password?, generate?, sendEmail?, sendCredentials? }`; redefine senha (manual ou gerada aleatoriamente) e, com `sendEmail`/`sendCredentials`, envia credenciais por e-mail; retorna `generatedPassword?`/`credentialsEmail?` |
 | PATCH | `/users/:userId/plan` | body `{ plan, gift? }`; aplica plano (`planSource=admin`). `gift=true` concede como Gift (cortesia, sem expiração); omitido preserva o Gift atual e converte em Gift ao dar plano pago a quem estava sem plano; `gift=false` remove o Gift. `free` = "Sem plano (sem acesso)" — usado para revogar; planos comerciais válidos: `criador`, `pro` e `agencia` |
-| PATCH | `/users/:userId/status` | body `{ status }` (`active`, `inactive`, `blocked`) |
+| PATCH | `/users/:userId/type` | body `{ type }` (`user`/`admin`); admin não pode se rebaixar |
+| PATCH | `/users/:userId/status` | body `{ status }` (`active`, `inactive` = pendente de e-mail, `blocked` = desativado); admin não pode se desativar |
 
-Regras: admin não remove o próprio tipo admin nem bloqueia a si mesmo; e-mail é único.
+Regras: admin não remove o próprio tipo admin nem desativa a si mesmo; e-mail é único. `plan: 'gift'` é aceito como pseudo-plano somente admin (grava `plan=pro` + `manualAccess=true` + `type=user`); Gift (Pro) equivale ao Pro, não aparece no catálogo/vendas e só pode ser definido por admin.
 
 ## 4. Contas sociais (`/social-accounts`) — recurso `socialAccounts`
 

@@ -39,7 +39,7 @@ liberados por plano, da cota mensal de execuções e do controle de usuários. V
 | `email` | string | único, minúsculo |
 | `passwordHash` | string | bcrypt |
 | `type` | `user` \| `admin` | admin não paga plano e tem todos os recursos (incluindo exportação); `role` antigo é migrado para cá |
-| `status` | `active` \| `inactive` \| `blocked` | `inactive` = cadastro aguardando confirmação; `blocked` não loga e o token antigo é recusado |
+| `status` | `active` \| `inactive` \| `blocked` | `active` = conta ativada; `inactive` = cadastro aguardando confirmação de e-mail; `blocked` = **desativado** pelo admin (não loga e o token antigo é recusado) |
 | `emailVerified` | boolean | `false` até clicar no link de confirmação |
 | `emailVerificationTokenHash` | string \| null | hash SHA-256 do código (nunca o código puro) |
 | `emailVerificationExpires` | Date \| null | validade de 30 minutos; limpo na ativação/expiração |
@@ -278,7 +278,7 @@ mapeamento ativo → `FAILED (unmapped-product)`. Detalhes em [`INTEGRACAO_CAKTO
 | PATCH | `/users/:userId/password` | admin: redefine a senha do usuário (senha manual, `generate: true` ou `sendEmail: true` com senha vazia gera/enviar) |
 | PATCH | `/users/:userId/type` | define `user` ou `admin` (admin não pode rebaixar a si mesmo) |
 | PATCH | `/users/:userId/plan` | troca só o plano; `plan: 'gift'` concede Gift (Pro) com `type=user`; `gift: true/false` explícito |
-| PATCH | `/users/:userId/status` | `active`, `inactive` (desativado) ou `blocked` (admin não pode desativar a si mesmo) |
+| PATCH | `/users/:userId/status` | `active`, `inactive` (pendente de e-mail) ou `blocked` (desativado); admin não pode desativar a si mesmo |
 | GET | `/users/me` | perfil autenticado |
 | PUT | `/users/me` | próprio nome |
 | PUT | `/users/me/password` | própria senha |
@@ -290,8 +290,14 @@ mapeamento ativo → `FAILED (unmapped-product)`. Detalhes em [`INTEGRACAO_CAKTO
 Regras: e-mail único; senha mínima de 8; admin não desativa nem remove o próprio acesso de
 administrador; conta `blocked` não loga e perde acesso imediato mesmo com token antigo.
 
-**Origem dos administradores.** O cadastro público (`POST /auth/register`) cria sempre
-`type=user` no sentinela `free` (sem plano) — nunca concede acesso à gestão. A promoção a admin vem de:
+**Origem das contas e administradores.** Não há cadastro público: `POST /auth/register` responde
+`403 REGISTRATION_DISABLED` (para assinar, o usuário acessa `/assinar` no front, escolhe o plano e
+passa pelo checkout da Cakto, cujo webhook cria a conta). Contas são criadas somente (a) pelo
+**administrador** em
+`POST /users` ou (b) pelo **webhook da Cakto** em compras aprovadas. Em ambos os casos a conta
+nasce **pendente** (`status=inactive`, `emailVerified=false`), recebe um e-mail com link/código de
+validação (`/validate?token=...`); ao validar, a conta é ativada e uma **nova senha forte é gerada
+e enviada por e-mail** (`sendAccessCredentialsEmail`). A promoção a admin vem de:
 
 - `ADMIN_EMAILS` (lista separada por vírgula, padrão `pedroorf@gmail.com`): aplicada na
   inicialização e no login; o dono também recebe `pro` + `manualAccess`;
@@ -303,24 +309,32 @@ Com `ADMIN_STRICT=true`, qualquer admin fora de `ADMIN_EMAILS` volta a ser usuá
 
 ### Confirmação de e-mail
 
-1. `POST /auth/register` cria a conta com `status=inactive`, `emailVerified=false`, plano `free` (sem plano/sem acesso) e
-   um código aleatório (32 bytes). O banco guarda apenas o hash SHA-256 e a validade de **30
-   minutos**; a resposta não devolve token de sessão.
+1. Toda conta nova (criada pelo admin em `POST /users` ou pelo webhook Cakto) nasce pendente:
+   `status=inactive`, `emailVerified=false`, com código aleatório de 32 bytes (hash SHA-256 no
+   banco, validade de **30 minutos**) e recebe um e-mail de validação (`/validate?token=...`).
+   O cadastro público `POST /auth/register` está desativado (`403 REGISTRATION_DISABLED`);
+   `POST /auth/resend-verification` reenvia o código para contas pendentes.
 2. O e-mail aponta para `APP_URL/validate?token=...` (front). A tela `/validate` chama
    `POST /auth/verify-email`, que ativa a conta (`status=active`, `emailVerified=true`), apaga o
-   código e já devolve uma sessão.
+   código, gera uma **nova senha forte** (`generatePassword(14)`, hash bcrypt), envia um **novo
+   e-mail com a senha/dados de acesso** (`sendAccessCredentialsEmail`, com o `planLabel` do plano)
+   e devolve a sessão. A resposta inclui `passwordEmailDelivered` (indica se o e-mail da senha foi
+   entregue). **Desativado pelo admin (`blocked`) não é reativado pela validação**: o endpoint
+   responde 403 e preserva o bloqueio; o admin precisa reativar antes.
 3. Código vencido é apagado do banco: na tentativa de uso, no reenvio, no cadastro e na limpeza
    periódica do boot/24h. Ele nunca pode ser reutilizado.
 4. Enquanto não confirmar, o login responde `403` com `code: "EMAIL_NOT_VERIFIED"` e o e-mail —
    a tela de login mostra o aviso e o botão **“Reenviar link de confirmação”**.
    `POST /auth/resend-verification` responde de forma genérica para não revelar contas; só não
-   reenvia para e-mail já confirmado ou conta `blocked`.
+   reenvia para e-mail já confirmado ou conta `blocked` (desativada). Ativar manualmente uma
+   conta ainda não confirmada não pula a validação: o login continua exigindo o código do e-mail.
 5. O hook `authMiddleware` (aplicado a todas as rotas autenticadas) relê do banco a cada
    requisição: `status`, `emailVerified`, `type` e `plan`. Conta `blocked`, não confirmada ou
    inativa recebe `403` com código estável; o acesso por recurso continua em
    `requirePlanResource`, e o nível em `requireAdmin`.
-6. Contas criadas pelo painel do admin já nascem confirmadas (`emailVerified=true`) e ativas.
-   Contas antigas (sem o campo) são marcadas como confirmadas na migração para não perder acesso.
+6. Contas antigas (sem o campo) são marcadas como confirmadas na migração para não perder acesso.
+   Contas novas do admin ou do webhook Cakto seguem o fluxo pendente → validação de e-mail →
+   ativação + e-mail com senha.
 
 ### Exportação
 
@@ -364,10 +378,12 @@ cliques, interações, períodos de uso/cota e pedidos. O front gera PDF/CSV/XLS
   mapeamento ativo → `FAILED (unmapped-product)`, nada é concedido, e o admin cadastra o
   mapeamento e clica em **Reprocessar**. O plano vem do mapeamento local, nunca de variáveis de
 ambiente por produto.
-- **Compra de quem ainda não tem conta:** a conta é criada com plano pago, `status=active`,
-  `emailVerified=true`, `planSource=webhook`, senha provisória **gerada aleatoriamente**
-  (`generatePassword(14)`, hash bcrypt) e e-mail de credenciais (`sendAccessCredentialsEmail`).
-  O envio não bloqueia o processamento e não desfaz a conta se falhar.
+- **Compra de quem ainda não tem conta:** a conta é criada com plano pago, `status=inactive`,
+  `emailVerified=false`, `planSource=webhook`, senha inicial inutilizável (hash aleatório não
+  divulgado) e recebe o e-mail de validação com link/código (`sendEmailVerificationEmail`,
+  aguardado com timeout curto de 4s). Ao validar o e-mail (`POST /auth/verify-email`), a conta é
+  ativada e recebe um **novo e-mail com a senha gerada** (`sendAccessCredentialsEmail`). O envio
+  do e-mail de validação não bloqueia o processamento e não desfaz a conta se falhar.
 - **Ordenação e idempotência:** evento mais antigo que `lastEventAt` não sobrescreve o estado
   (`IGNORED / stale-event`); claim atômico (`processingAt`, lease 60s); reentrega duplicada não
   reprocessa; "Reprocessar" só vale para `FAILED`/`RECEIVED` e não duplica concessão.
@@ -435,15 +451,16 @@ Cards de topo: total de usuários, ativos, desativados e planos ativos.
 
 ### Usuários
 
-- “Novo usuário”: nome, e-mail, senha inicial (opcional; vazia = API gera senha forte de 14
-  caracteres), botão **Gerar senha forte**, **tipo** (`Usuário comum`/`Administrador`), plano
+- “Novo usuário”: nome, e-mail, **tipo** (`Usuário comum`/`Administrador`) e plano
   (Criador/Pro/Agência + **Gift (Pro)** = pseudo-plano que equivale ao Pro, sem acesso admin e
-  fora da vitrine; padrão Gift (Pro) ao criar), status (`A · Ativo`/`D · Desativado`/`Bloqueado`)
-  e opção **Enviar credenciais por e-mail** (marcada por padrão).
-- Editar: nome, e-mail, senha opcional (vazia mantém a atual), tipo, plano (incluindo **Gift
-  (Pro)**), status e opção **Enviar credenciais por e-mail**. Se marcada e a senha ficar vazia, a
-  API gera uma nova senha forte, troca a senha e envia as credenciais. O formulário envia
-  `gift: true` com `plan: 'pro'` para Gift e `gift: false` para planos comuns.
+  fora da vitrine; padrão Gift (Pro) ao criar). **Não há senha inicial**: a conta nasce pendente
+  (`status=inactive`, `emailVerified=false`), recebe e-mail com link/código de validação e, ao
+  validar, é ativada e recebe um **novo e-mail com a senha gerada** (`POST /auth/verify-email`).
+  O status inicial fica travado em `P · Pendente (aguardando e-mail)`.
+- Editar (usuário existente): nome, e-mail, senha opcional (vazia mantém a atual), tipo, plano
+  (incluindo **Gift (Pro)**), status e opção **Enviar credenciais por e-mail**. Se marcada e a
+  senha ficar vazia, a API gera uma nova senha forte, troca a senha e envia as credenciais. O
+  formulário envia `gift: true` com `plan: 'pro'` para Gift e `gift: false` para planos comuns.
 - A lista de usuários tem controles na linha:
   - **Tipo** (`Usuário`/`Admin`): altera via `PATCH /users/:id/type`; o admin não pode remover o
     próprio acesso administrativo.
@@ -451,13 +468,15 @@ Cards de topo: total de usuários, ativos, desativados e planos ativos.
     `plan: 'pro' + gift: true`; ao escolher Gift o usuário vira `type=user` (Gift nunca tem
     acesso administrativo). Gift não existe no catálogo comercial (`GET /catalog/plans`) nem na
     página de vendas.
-  - **A/D**: botão **Ativar/Desativar** alterna `active` ↔ `inactive` (`D · Desativado`); o admin
-    não pode desativar a própria conta (bloqueados/desativados não logam e tokens antigos
-    recebem 403).
+  - **A/D**: botão **Ativar/Desativar** alterna `active` ↔ `blocked` (`D · Desativado`). O status
+    `inactive` fica reservado ao cadastro pendente de confirmação de e-mail (`P · Pendente
+    (e-mail)`). O admin não pode desativar a própria conta (botão desabilitado + API 400);
+    desativados não logam e tokens antigos recebem 403.
   - Selo **Gift** para usuário comum com `manualAccess=true`.
-- A resposta de criação/edição inclui `generatedPassword` quando a API gerou a senha e
-  `credentialsEmail: { sent, delivered }` quando o envio foi pedido; o admin vê a senha gerada
-  no painel somente quando o e-mail não foi entregue (para repassar por canal seguro).
+- A resposta de criação inclui `verificationSent` (e `verificationUrl` só em desenvolvimento sem
+  provedor). A edição inclui `generatedPassword` quando a API gerou a senha e `credentialsEmail:
+  { sent, delivered }` quando o envio foi pedido; o admin vê a senha gerada no painel somente
+  quando o e-mail não foi entregue (para repassar por canal seguro).
 - **Alterar senha do usuário**: senha manual ou botão **Gerar senha forte**; opção **Enviar a
   nova senha por e-mail**; se o campo ficar vazio com o envio marcado, a API gera a senha. Toda
   troca de senha (admin, autoatendimento ou recuperação) apaga o token de recuperação pendente.

@@ -57,7 +57,7 @@ class MemoryHarness {
   usersByEmail = new Map<string, UserRecord>()
   usersById = new Map<string, UserRecord>()
   subscriptions = new Map<string, SubRecord & Record<string, unknown>>()
-  emails: Array<{ email: string; name: string; password: string; planLabel: string; loginUrl: string }> = []
+  emails: Array<{ email: string; name: string; verificationUrl: string }> = []
   notifications: Array<{ kind: string; fields: Array<[string, string]> }> = []
   logs: string[] = []
   calls: Record<string, number> = {}
@@ -212,7 +212,6 @@ class MemoryHarness {
             throw error
           }
           const id = `user-${++this.userSeq}`
-          const provisionalPassword = 'SenhaTemp#123'
           const user = this.seedUser({
             id,
             name: input.name || input.email.split('@')[0] || 'Cliente DMGo',
@@ -221,7 +220,7 @@ class MemoryHarness {
             type: 'user',
             manualAccess: false,
           })
-          return { user, provisionalPassword }
+          return { user, verificationUrl: `http://localhost:5173/validate?token=tok-${id}` }
         },
         updatePlan: async (id, plan) => {
           this.bump('users.updatePlan')
@@ -277,8 +276,8 @@ class MemoryHarness {
       },
       email: {
         timeoutMs: this.emailTimeoutMs,
-        sendCredentials: async (input) => {
-          this.bump('email.sendCredentials')
+        sendVerification: async (input) => {
+          this.bump('email.sendVerification')
           this.emails.push(input)
           if (this.emailBehavior === 'reject') throw new Error('smtp down')
           if (this.emailBehavior === 'hang') return new Promise<{ delivered: boolean }>(() => {})
@@ -347,12 +346,11 @@ test('CaktoProcessor: ativação cria conta/assinatura, aguarda e-mail e retry �
   assert.equal(sub?.externalSubscriptionId, 'sub-ext-1')
   assert.equal((sub as Record<string, unknown>)['provider'], 'cakto')
 
-  // E-mail de credenciais foi aguardado antes de concluir PROCESSED.
+  // E-mail de validação de e-mail (conta nasce pendente) foi aguardado antes de concluir PROCESSED.
   assert.equal(h.emails.length, 1)
   assert.equal(h.emails[0]?.email, 'ana@example.com')
-  assert.equal(h.emails[0]?.password, 'SenhaTemp#123')
-  assert.equal(h.emails[0]?.planLabel, 'Criador')
-  assert.equal(h.emails[0]?.loginUrl, 'http://localhost:5173/login')
+  assert.equal(h.emails[0]?.name, 'Ana Cliente')
+  assert.equal(h.emails[0]?.verificationUrl, 'http://localhost:5173/validate?token=tok-user-1')
 
   // Retry de evento já PROCESSED: não reivindica e não duplica efeitos.
   const usersCreateBefore = h.calls['users.create'] ?? 0
@@ -710,5 +708,5 @@ test('CaktoProcessor: falha/timeout do e-mail não falha a ativação (loga e co
   const result = await h.process(core, id)
   assert.equal(result.event?.status, 'PROCESSED')
   assert.equal(h.usersByEmail.get('ana@example.com')?.plan, 'criador')
-  assert.ok(h.logs.some((line) => line.includes('falha ao enviar e-mail de credenciais')))
+  assert.ok(h.logs.some((line) => line.includes('falha ao enviar e-mail de validação')))
 })

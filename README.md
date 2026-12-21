@@ -45,7 +45,7 @@ simulados e toda a fila pode ser testada localmente.
 
 ## Rotas principais (`/api/v1`)
 
-- `/auth` — cadastro, login, verificação de e-mail, senha
+- `/auth` — login, verificação de e-mail (contas pendentes/legadas), senha (cadastro público desativado: `403 REGISTRATION_DISABLED`; contas criadas pelo admin ou webhook Cakto)
 - `/users` — perfil, preferências, privacidade, LGPD e administração de usuários (senha manual
   ou gerada aleatoriamente com envio de credenciais por e-mail; recuperação de senha por token
   de uso único apagado ao trocar a senha)

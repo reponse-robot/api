@@ -186,8 +186,8 @@ e limiter dedicado (1000 req/min). `GET` no mesmo caminho devolve health/diagnó
   a fila FIFO em memória processa em background (sweep no boot e a cada 15 min em servidor fixo).
   Em serverless o handler aguarda a fila por até 5s e o admin pode usar
   `POST /api/v1/payments/cakto/process` ou `POST /api/v1/payments/cakto/events/:id/retry`.
-- **Efeitos:** ativação/renovação aplica o plano (comprador sem conta é criado com senha forte
-  aleatória + e-mail de credenciais); cancelamento mantém o plano até o fim do período
+- **Efeitos:** ativação/renovação aplica o plano (comprador sem conta é criado pendente com
+  e-mail de validação; ao validar o e-mail recebe a senha forte por e-mail); cancelamento mantém o plano até o fim do período
   (`cancelAtPeriodEnd=true`); inadimplência marca `past_due` sem revogar; refund/chargeback volta
   para `free` preservando `manualAccess=true`; admin nunca é alterado; eventos mais antigos que
   `lastEventAt` são ignorados (`stale-event`).

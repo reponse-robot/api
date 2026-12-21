@@ -39,12 +39,14 @@
   O fluxo fica disponível na tela de login pelo link “Esqueci a senha”.
 - Troca da própria senha (`PUT /users/me/password`) exige `currentPassword` válida (bcrypt);
   a senha do admin em `PATCH /users/:userId/password` é ação de suporte autenticada como admin.
-- Conta criada por compra (webhook) ou pelo painel admin recebe senha provisória **gerada
+- Conta criada por compra (webhook) ou pelo painel admin nasce pendente (`status=inactive`,
+  `emailVerified=false`) e recebe e-mail de validação com link/código (validade 30 min). Ao
+  validar o e-mail (`POST /auth/verify-email`), a conta é ativada e uma nova senha **gerada
   aleatoriamente** (`generatePassword(14)`: maiúscula, minúscula, dígito e símbolo via
-  `crypto.randomInt`), hash bcrypt, e e-mail de credenciais com aviso para trocar em
-  Configurações. O admin pode definir uma senha manual ou pedir geração automática e envio por
-  e-mail; quando o envio falha, a resposta administrativa devolve `generatedPassword` para o
-  admin repassar por canal seguro (nunca é gravada em log).
+  `crypto.randomInt`), com hash bcrypt, é enviada por e-mail (`sendAccessCredentialsEmail`).
+  O admin pode redefinir senha manualmente/gerar e enviar por e-mail na edição; quando o envio
+  falha, a resposta administrativa devolve `generatedPassword` para o admin repassar por canal
+  seguro (nunca é gravada em log).
 
 ## 3. Segredos e comparações
 
