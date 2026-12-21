@@ -1,32 +1,39 @@
 // ============================================================================
 // Regras de plano compartilhadas pela API do Comentou.
-// O código do plano é um slug livre no banco, mas estes são os níveis vendidos
-// hoje: free (grátis), criador, pro e agencia. Os nomes antigos (`plus` e
-// `basic`, herdados da primeira versão do produto) são normalizados para
-// `criador` em qualquer leitura para não quebrar contas existentes.
+// Códigos comerciais vendidos: criador, pro e agencia (máximo de 3 planos,
+// todos pagos). O código `free` é mantido apenas como SENTINELA INTERNA de
+// "sem plano / sem acesso" (usuário novo, assinatura revogada ou vencida) —
+// ele NÃO é um plano gratuito e não existe mais no catálogo comercial.
+// Os nomes antigos (`plus` e `basic`) são normalizados para `criador`.
 // ============================================================================
 
-export const PLAN_CODES = ['free', 'criador', 'pro', 'agencia'] as const
+export const NO_PLAN_CODE = 'free'
+export const PAID_PLAN_CODES = ['criador', 'pro', 'agencia'] as const
+export type PaidPlanCode = (typeof PAID_PLAN_CODES)[number]
+export const PLAN_CODES = [NO_PLAN_CODE, ...PAID_PLAN_CODES] as const
 export type PlanCode = (typeof PLAN_CODES)[number]
+
+/** Máximo de planos comerciais ativos no catálogo. */
+export const MAX_ACTIVE_PLANS = 3
 
 /** Normaliza o plano salvo no usuário (legado `plus`/`basic` → `criador`). */
 export function normalizePlanCode(value: string | null | undefined): string {
   const code = String(value ?? '').trim().toLowerCase()
-  if (!code) return 'free'
+  if (!code) return NO_PLAN_CODE
   if (code === 'plus' || code === 'basic') return 'criador'
   return code
 }
 
 /** Códigos antigos que representam o mesmo plano do ponto de vista comercial. */
-export function legacyPlanCodes(value: string | null | undefined,): string[] {
+export function legacyPlanCodes(value: string | null | undefined): string[] {
   const code = normalizePlanCode(value)
   if (code === 'criador') return ['criador', 'basic', 'plus']
   return [code]
 }
 
-/** Plano pago: qualquer nível diferente de `free` (inclui planos customizados). */
+/** Plano pago: qualquer código diferente do sentinela `free` (sem plano). */
 export function isPaidPlan(value: string | null | undefined): boolean {
-  return normalizePlanCode(value) !== 'free'
+  return normalizePlanCode(value) !== NO_PLAN_CODE
 }
 
 /**
@@ -37,10 +44,10 @@ export const PLAN_RESOURCE_LABELS = {
   automations: 'Automações de comentário e DM',
   socialAccounts: 'Contas sociais conectadas',
   shortLinks: 'Links curtos e rastreamento de cliques',
-  analytics: 'Relatórios e métricas',
+  analytics: 'Relatórios e métricas avançadas',
   tiktokBeta: 'TikTok (beta)',
   store: 'Loja de serviços',
-  exportData: 'Exportação de dados',
+  exportData: 'Exportação completa de dados',
 } as const
 
 export type PlanResource = keyof typeof PLAN_RESOURCE_LABELS
@@ -49,14 +56,29 @@ export const PLAN_RESOURCE_KEYS = Object.keys(PLAN_RESOURCE_LABELS) as PlanResou
 export type PlanResources = Record<PlanResource, boolean>
 
 /**
- * Matriz de acesso por nível, definida pelo produto:
- * - Free: automações, uma conta social, links curtos e loja; sem métricas avançadas nem exportação;
- * - Criador: tudo do Free + relatórios e exportação;
- * - Pro: tudo do Criador + TikTok em beta;
- * - Agência: tudo, com até 5 contas sociais e TikTok beta.
- * A loja fica aberta em todos os planos, porque é onde o usuário contrata serviços.
+ * Matriz de acesso por nível, adaptada do modelo da ferramenta mais conhecida
+ * do mercado (ManyChat): o plano de entrada já entrega a operação completa de
+ * comentário → resposta pública + DM; os planos superiores liberam volume,
+ * mais contas, relatórios avançados, exportação e recursos beta.
+ *
+ * - Sem plano (`free` sentinela): NENHUM recurso liberado (paywall).
+ * - Criador (R$ 39,90): 5.000 execuções/mês, 1 conta, automações, links
+ *   curtos e loja; sem analytics avançado, exportação ou TikTok beta.
+ * - Pro (R$ 89,90): 25.000 execuções/mês, até 3 contas, analytics avançado,
+ *   exportação completa e TikTok beta (quando liberado).
+ * - Agência (R$ 179,90): 100.000 execuções/mês, até 5 contas e tudo do Pro.
  */
-const FREE_RESOURCES: PlanResources = {
+const NO_ACCESS_RESOURCES: PlanResources = {
+  automations: false,
+  socialAccounts: false,
+  shortLinks: false,
+  analytics: false,
+  tiktokBeta: false,
+  store: false,
+  exportData: false,
+}
+
+const CRIADOR_RESOURCES: PlanResources = {
   automations: true,
   socialAccounts: true,
   shortLinks: true,
@@ -66,24 +88,20 @@ const FREE_RESOURCES: PlanResources = {
   exportData: false,
 }
 
-const CRIADOR_RESOURCES: PlanResources = {
-  ...FREE_RESOURCES,
-  analytics: true,
-  exportData: true,
-}
-
 const PRO_RESOURCES: PlanResources = {
   ...CRIADOR_RESOURCES,
+  analytics: true,
   tiktokBeta: true,
+  exportData: true,
 }
 
 const AGENCIA_RESOURCES: PlanResources = {
   ...PRO_RESOURCES,
 }
 
-/** Cotas mensais de DMs/ações processadas por plano. */
+/** Cotas mensais de execuções (1 execução = 1 comentário processado). */
 export const DEFAULT_PLAN_QUOTA: Record<PlanCode, number> = {
-  free: 250,
+  [NO_PLAN_CODE]: 0,
   criador: 5_000,
   pro: 25_000,
   agencia: 100_000,
@@ -91,18 +109,18 @@ export const DEFAULT_PLAN_QUOTA: Record<PlanCode, number> = {
 
 /** Limite de contas sociais conectadas por plano (Instagram/Facebook). */
 export const DEFAULT_PLAN_MAX_ACCOUNTS: Record<PlanCode, number> = {
-  free: 1,
+  [NO_PLAN_CODE]: 0,
   criador: 1,
   pro: 3,
   agencia: 5,
 }
 
-/** Preço mensal de referência (o admin pode alterar no painel). */
+/** Preço mensal de referência em reais (o admin pode alterar no painel). */
 export const DEFAULT_PLAN_PRICE: Record<PlanCode, number> = {
-  free: 0,
-  criador: 49,
-  pro: 99,
-  agencia: 199,
+  [NO_PLAN_CODE]: 0,
+  criador: 39.9,
+  pro: 89.9,
+  agencia: 179.9,
 }
 
 /** Recursos padrão por nível (o admin pode sobrescrever no painel). */
@@ -111,34 +129,34 @@ export function defaultResourcesForPlan(value: string | null | undefined): PlanR
   if (code === 'agencia') return { ...AGENCIA_RESOURCES }
   if (code === 'pro') return { ...PRO_RESOURCES }
   if (code === 'criador') return { ...CRIADOR_RESOURCES }
-  return { ...FREE_RESOURCES }
+  return { ...NO_ACCESS_RESOURCES }
 }
 
 /** Versão da matriz de quotas/recursos. Subir esse número força a migração nos planos. */
-export const PLAN_MATRIX_VERSION = 5
+export const PLAN_MATRIX_VERSION = 7
 
 export function defaultQuotaForPlan(value: string | null | undefined): number {
   const code = normalizePlanCode(value) as PlanCode
-  return DEFAULT_PLAN_QUOTA[code] ?? DEFAULT_PLAN_QUOTA.free
+  return DEFAULT_PLAN_QUOTA[code] ?? DEFAULT_PLAN_QUOTA.criador
 }
 
 export function defaultMaxAccountsForPlan(value: string | null | undefined): number {
   const code = normalizePlanCode(value) as PlanCode
-  return DEFAULT_PLAN_MAX_ACCOUNTS[code] ?? DEFAULT_PLAN_MAX_ACCOUNTS.free
+  return DEFAULT_PLAN_MAX_ACCOUNTS[code] ?? DEFAULT_PLAN_MAX_ACCOUNTS.criador
 }
 
 export function defaultPriceForPlan(value: string | null | undefined): number {
   const code = normalizePlanCode(value) as PlanCode
-  return DEFAULT_PLAN_PRICE[code] ?? DEFAULT_PLAN_PRICE.free
+  return DEFAULT_PLAN_PRICE[code] ?? DEFAULT_PLAN_PRICE.criador
 }
 
 /** Chamada curta do plano, mostrada abaixo do nome. */
 export function defaultTaglineForPlan(value: string | null | undefined): string {
   const code = normalizePlanCode(value)
-  if (code === 'agencia') return 'Até 5 contas Instagram e Facebook, 100 mil DMs por mês.'
-  if (code === 'pro') return '25 mil DMs por mês, 3 contas e TikTok em beta.'
-  if (code === 'criador') return '5 mil DMs por mês, relatórios e exportação completa.'
-  return '250 DMs por mês para começar a responder comentários no automático.'
+  if (code === 'agencia') return 'Para quem gerencia várias contas e lançamentos.'
+  if (code === 'pro') return 'Para criadores e negócios que já vivem de Instagram.'
+  if (code === 'criador') return 'Para começar a responder todo comentário no automático.'
+  return ''
 }
 
 /** Texto de recursos mostrado no card do plano. */
@@ -147,37 +165,34 @@ export function defaultFeaturesForPlan(value: string | null | undefined): string
   if (code === 'agencia') {
     return [
       'Tudo do Pro',
-      'Até 5 contas Instagram e Facebook',
-      '100.000 DMs por mês',
-      'Relatórios completos e exportação',
-      'Suporte prioritário',
+      '100.000 execuções por mês',
+      'Até 5 contas de clientes em um só painel',
+      'Relatórios avançados e exportação completa',
+      'Suporte prioritário dedicado',
+      'Acesso antecipado a novos recursos',
     ]
   }
   if (code === 'pro') {
     return [
       'Tudo do Criador',
+      '25.000 execuções por mês',
       'Até 3 contas sociais conectadas',
-      '25.000 DMs por mês',
+      'Relatórios avançados e exportação completa',
       'TikTok em beta (quando liberado)',
-      'Links curtos com rastreamento de cliques',
+      'Suporte prioritário',
     ]
   }
   if (code === 'criador') {
     return [
-      'Tudo do Free',
-      '5.000 DMs por mês',
-      'Relatórios e métricas de desempenho',
-      'Exportação completa em PDF, CSV e Excel',
-      'Rastreamento de cliques nos links',
+      '5.000 execuções por mês',
+      '1 conta Instagram ou Facebook conectada',
+      'Automações ilimitadas de comentário → resposta pública + DM',
+      'Post específico por link ou seletor de posts recentes',
+      'Links curtos com contagem de cliques',
+      'Spintax, cooldown e loja de serviços incluídos',
     ]
   }
-  return [
-    '250 DMs por mês',
-    '1 conta Instagram ou Facebook conectada',
-    'Respostas públicas e DM automáticas em comentários',
-    'Spintax para variar mensagens',
-    'Links curtos com contagem de cliques',
-  ]
+  return []
 }
 
 /** Garante que o mapa tenha todas as chaves, sem confiar em dados parciais. */
@@ -194,12 +209,36 @@ export function fillPlanResources(
   return result
 }
 
+export type QuotaState = 'none' | 'ok' | 'warning' | 'critical' | 'exceeded'
+
+/** Percentual de uso da cota mensal (0–100, uma casa decimal). */
+export function quotaUsagePercentFor(used: number, quota: number): number {
+  if (!Number.isFinite(quota) || quota <= 0) return 0
+  const safeUsed = Number.isFinite(used) && used > 0 ? used : 0
+  return Math.min(100, Math.max(0, Math.round((safeUsed / quota) * 1000) / 10))
+}
+
+/**
+ * Estado da cota no estilo ManyChat (alertas em 70%, 90% e 100%), porém com
+ * teto rígido: ao atingir 100% novas execuções são ignoradas/registradas como
+ * SKIPPED_QUOTA até o próximo ciclo ou upgrade (sem cobrança surpresa).
+ */
+export function quotaStateFor(used: number, quota: number): QuotaState {
+  if (!Number.isFinite(quota) || quota <= 0) return 'none'
+  const safeUsed = Number.isFinite(used) && used > 0 ? used : 0
+  const percent = (safeUsed / quota) * 100
+  if (percent >= 100) return 'exceeded'
+  if (percent >= 90) return 'critical'
+  if (percent >= 70) return 'warning'
+  return 'ok'
+}
+
 /** Rótulo amigável do plano para e-mails e avisos internos. */
 export function planLabel(value: string | null | undefined): string {
   const code = normalizePlanCode(value)
   if (code === 'criador') return 'Criador'
   if (code === 'pro') return 'Pro'
   if (code === 'agencia') return 'Agência'
-  if (code === 'free') return 'Free'
+  if (code === NO_PLAN_CODE) return 'Sem plano'
   return code.charAt(0).toUpperCase() + code.slice(1)
 }

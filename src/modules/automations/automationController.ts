@@ -266,6 +266,39 @@ export default class AutomationController {
     return sendData(res, updated)
   }
 
+  static async duplicate(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const automationId = str(req.params['automationId'])
+
+    const found = await tb_automationRules.findOne({ id: automationId, userId }).lean()
+    if (!found) return sendError(res, 404, 'Automação não encontrada.')
+
+    const account = await tb_socialAccounts.findOne({ id: found.socialAccountId, userId }).lean()
+    if (!account) return sendError(res, 400, 'A conta social desta automação não existe mais. Edite a original antes de duplicar.')
+
+    const suffix = ' (cópia)'
+    const name = `${String(found.name ?? '').slice(0, 80 - suffix.length)}${suffix}`
+
+    const created = await tb_automationRules.create({
+      userId,
+      socialAccountId: found.socialAccountId,
+      name,
+      postExternalId: found.postExternalId ?? null,
+      triggerType: found.triggerType,
+      keywords: found.keywords ?? [],
+      actionChannel: found.actionChannel,
+      publicTemplates: found.publicTemplates ?? [],
+      dmTemplates: found.dmTemplates ?? [],
+      shortLinkId: found.shortLinkId ?? null,
+      cooldownMinutes: found.cooldownMinutes ?? 60,
+      // Nasce pausada para o usuário revisar textos/links antes de ativar.
+      isActive: false,
+    })
+
+    return sendData(res, created.toObject(), 201)
+  }
+
   static async toggle(req: Request, res: Response): Promise<Response> {
     const userId = authUserId(req)
     if (!userId) return sendError(res, 401, 'Sessão inválida.')

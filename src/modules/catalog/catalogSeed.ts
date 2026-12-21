@@ -2,6 +2,8 @@ import tb_plans from '../../domains/schemas/tb_plans.ts'
 import tb_products from '../../domains/schemas/tb_products.ts'
 import tb_users from '../../domains/schemas/tb_users.ts'
 import {
+  NO_PLAN_CODE,
+  PAID_PLAN_CODES,
   PLAN_MATRIX_VERSION,
   defaultFeaturesForPlan,
   defaultMaxAccountsForPlan,
@@ -51,7 +53,7 @@ export async function migratePlanCatalog(): Promise<void> {
 
   await tb_users.updateMany({ plan: { $in: ['plus', 'basic'] } }, { $set: { plan: 'criador' } })
 
-  // Matriz de acesso do produto (Free/Criador/Pro/Agência). Roda uma vez por versão.
+  // Matriz de acesso do produto (Criador/Pro/Agência; sem plano Free). Roda uma vez por versão.
   await applyPlanAccessMatrix()
 
   // Preenche todos os recursos e remove o campo antigo.
@@ -75,7 +77,7 @@ export async function migratePlanCatalog(): Promise<void> {
  * É idempotente: planos já migrados são ignorados.
  */
 async function applyPlanAccessMatrix(): Promise<void> {
-  const managed = ['free', 'criador', 'pro', 'agencia']
+  const managed = [...PAID_PLAN_CODES]
   const stale = await tb_plans
     .find({
       code: { $in: managed },
@@ -91,22 +93,24 @@ async function applyPlanAccessMatrix(): Promise<void> {
           resources: defaultResourcesForPlan(plan.code),
           features: defaultFeaturesForPlan(plan.code),
           tagline: defaultTaglineForPlan(plan.code),
+          priceMonthly: defaultPriceForPlan(plan.code),
           monthlyQuota: defaultQuotaForPlan(plan.code),
           maxSocialAccounts: defaultMaxAccountsForPlan(plan.code),
+          highlight: plan.code === 'pro',
           matrixVersion: PLAN_MATRIX_VERSION,
         },
       },
     )
   }
 
-  // Garante que os quatro planos comerciais existam (ex.: banco novo ou
-  // migração de um catálogo antigo sem o plano Agência).
-  for (const code of managed) {
-    const exists = await tb_plans.findOne({ code }).lean()
-    if (exists) continue
-    await tb_plans.create({
+  // O antigo plano Free sai do catálogo comercial: `free` passa a ser apenas
+  // o sentinela interno de "sem plano / sem acesso".
+  await tb_plans.deleteMany({ code: NO_PLAN_CODE })
+
+  const seedPlan = (code: string, position: number) =>
+    tb_plans.create({
       code,
-      name: code === 'agencia' ? 'Agência' : code === 'criador' ? 'Criador' : code === 'pro' ? 'Pro' : 'Free',
+      name: code === 'agencia' ? 'Agência' : code === 'criador' ? 'Criador' : 'Pro',
       tagline: defaultTaglineForPlan(code),
       priceMonthly: defaultPriceForPlan(code),
       features: defaultFeaturesForPlan(code),
@@ -114,10 +118,23 @@ async function applyPlanAccessMatrix(): Promise<void> {
       monthlyQuota: defaultQuotaForPlan(code),
       maxSocialAccounts: defaultMaxAccountsForPlan(code),
       matrixVersion: PLAN_MATRIX_VERSION,
-      highlight: code === 'criador',
-      position: managed.indexOf(code),
+      highlight: code === 'pro',
+      position,
       active: true,
     })
+
+  const existingCount = await tb_plans.countDocuments()
+  if (existingCount === 0) {
+    // Banco novo: cria os três planos comerciais.
+    for (const [index, code] of managed.entries()) await seedPlan(code, index)
+  } else if (stale.length > 0) {
+    // Migração de catálogo antigo: garante os três planos comerciais uma vez.
+    for (const code of managed) {
+      const exists = await tb_plans.findOne({ code }).lean()
+      if (exists) continue
+      const position = managed.indexOf(code)
+      await seedPlan(code, position)
+    }
   }
 }
 

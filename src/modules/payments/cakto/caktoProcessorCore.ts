@@ -713,11 +713,11 @@ export class CaktoProcessorCore {
     const previousPlan = normalizePlanCode(String(user.plan ?? 'free'))
     await this.deps.users.downgradeToFree(user.id, now)
 
-    this.deps.notify('Plano revogado — downgrade para Free (webhook Cakto)', [
+    this.deps.notify('Acesso revogado — conta volta para "sem plano" (webhook Cakto)', [
       ['Nome', String(user.name ?? '')],
       ['E-mail', String(user.email ?? '')],
       ['Plano anterior', planLabel(previousPlan)],
-      ['Plano atual', 'Free'],
+      ['Plano atual', 'Sem plano (sem acesso)'],
       ['Motivo', eventName],
       ['Origem', 'webhook cakto'],
     ])

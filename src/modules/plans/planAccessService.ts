@@ -5,6 +5,7 @@ import tb_subscriptions, { type ISubscription } from '../../domains/schemas/tb_s
 import tb_usagePeriods from '../../domains/schemas/tb_usagePeriods.ts'
 import { authUserId, currentMonth, monthRange, sendError } from '../../helpers/http.ts'
 import {
+  NO_PLAN_CODE,
   PLAN_RESOURCE_LABELS,
   defaultMaxAccountsForPlan,
   defaultQuotaForPlan,
@@ -12,32 +13,40 @@ import {
   fillPlanResources,
   isPaidPlan,
   normalizePlanCode,
+  planLabel,
+  quotaStateFor,
+  quotaUsagePercentFor,
   type PlanResource,
   type PlanResources,
+  type QuotaState,
 } from '../../constants/planAccess.ts'
 
 const GRACE_MS = 24 * 60 * 60 * 1000
 
 export interface PlanAccess {
-  /** Plano efetivo para acesso (vira `free` quando a assinatura paga venceu). */
+  /** Plano efetivo para acesso (vira `free` = sem plano quando não há assinatura válida). */
   plan: string
-  /** Plano salvo no usuário (pode ser pago mesmo com acesso efetivo free). */
+  /** Plano salvo no usuário (pode ser pago mesmo com acesso efetivo sem plano). */
   billingPlan: string
   planName: string | null
   isPaid: boolean
   isAdmin: boolean
-  /** Assinatura paga vencida/ausente: perdeu os extras, manteve a plataforma. */
+  /** Assinatura paga vencida/ausente: sem acesso até regularizar/renovar. */
   expired: boolean
   resources: PlanResources
   canExport: boolean
   source: 'default' | 'admin' | 'webhook' | 'unknown'
   subscriptionStatus: string | null
   currentPeriodEnd: Date | null
-  /** Cota mensal de DMs/ações do plano efetivo. */
+  /** Cota mensal de execuções (1 execução = 1 comentário processado) do plano efetivo. */
   monthlyQuota: number
-  /** Ações/DMs já consumidas no mês corrente. */
+  /** Execuções já consumidas no mês corrente. */
   monthlyActionsUsed: number
   monthlyActionsRemaining: number
+  /** Percentual de uso da cota (0–100, uma casa decimal). */
+  monthlyUsagePercent: number
+  /** Alerta de cota no estilo ManyChat: ok / 70% / 90% / 100%. */
+  quotaState: QuotaState
   /** Limite de contas sociais conectadas no plano efetivo. */
   maxSocialAccounts: number
 }
@@ -66,59 +75,75 @@ function allowAll(resources: PlanResources): PlanResources {
  * Resolve o acesso do usuário a partir do tipo (admin/user), do plano salvo e
  * da assinatura mais recente. O banco é a fonte — nunca o token JWT.
  *
- * Regras:
- * - Admin nunca paga e tem todos os recursos liberados (exceto exportData, que
- *   continua vindo do plano para respeitar a regra de produto).
- * - Assinatura paga válida (ou liberação manual) → recursos do plano.
- * - Assinatura vencida/ausente → volta para os recursos do FREE: o usuário
- *   continua usando a plataforma, mas perde os extras do plano.
+ * Modelo de gestão (adaptado da ferramenta mais conhecida do mercado):
+ * - Admin tem todos os recursos liberados (exceto exportData, que segue o
+ *   plano dele) e nunca é rebaixado por webhook.
+ * - Assinatura paga válida (ou liberação manual do admin) → recursos, cota de
+ *   execuções e limite de contas do plano.
+ * - Sem plano (`free` sentinela) ou assinatura vencida/revogada → paywall:
+ *   NENHUM recurso, cota 0 e 0 contas. Não existe plano gratuito.
  */
 export async function getPlanAccess(userId: string): Promise<PlanAccess> {
   const period = currentMonth()
   const user = await tb_users.findOne({ id: userId }).lean()
   if (!user) {
+    const resources = defaultResourcesForPlan(NO_PLAN_CODE)
     return {
-      plan: 'free',
-      billingPlan: 'free',
-      planName: null,
+      plan: NO_PLAN_CODE,
+      billingPlan: NO_PLAN_CODE,
+      planName: 'Sem plano',
       isPaid: false,
       isAdmin: false,
       expired: false,
-      resources: fillPlanResources(null, defaultResourcesForPlan('free')),
+      resources,
       canExport: false,
       source: 'unknown',
       subscriptionStatus: null,
       currentPeriodEnd: null,
-      monthlyQuota: defaultQuotaForPlan('free'),
+      monthlyQuota: 0,
       monthlyActionsUsed: 0,
-      monthlyActionsRemaining: defaultQuotaForPlan('free'),
-      maxSocialAccounts: defaultMaxAccountsForPlan('free'),
+      monthlyActionsRemaining: 0,
+      monthlyUsagePercent: 0,
+      quotaState: 'none',
+      maxSocialAccounts: 0,
     }
   }
 
   const isAdmin = user.type === 'admin'
   const billingPlan = normalizePlanCode(user.plan)
+  const noPlan = billingPlan === NO_PLAN_CODE
 
-  const [planDoc, freePlanDoc, subscription, usage] = await Promise.all([
-    tb_plans.findOne({ code: billingPlan }).lean(),
-    tb_plans.findOne({ code: 'free' }).lean(),
+  const [planDoc, subscription, usage] = await Promise.all([
+    noPlan ? Promise.resolve(null) : tb_plans.findOne({ code: billingPlan }).lean(),
     tb_subscriptions.findOne({ userId }).sort({ createdAt: -1 }).lean(),
     tb_usagePeriods.findOne({ userId, periodKey: period }).lean(),
   ])
 
-  const freeResources = fillPlanResources(freePlanDoc?.resources, defaultResourcesForPlan('free'))
-  const planResources = fillPlanResources(planDoc?.resources, defaultResourcesForPlan(billingPlan))
+  const planResources = noPlan
+    ? defaultResourcesForPlan(NO_PLAN_CODE)
+    : fillPlanResources(planDoc?.resources, defaultResourcesForPlan(billingPlan))
+  const planQuota = noPlan ? 0 : planDoc?.monthlyQuota ?? defaultQuotaForPlan(billingPlan)
+  const planMaxAccounts = noPlan
+    ? 0
+    : planDoc?.maxSocialAccounts ?? defaultMaxAccountsForPlan(billingPlan)
+  const planName = planDoc?.name ?? (noPlan ? 'Sem plano' : planLabel(billingPlan))
 
-  const freeQuota = freePlanDoc?.monthlyQuota ?? defaultQuotaForPlan('free')
-  const freeMaxAccounts = freePlanDoc?.maxSocialAccounts ?? defaultMaxAccountsForPlan('free')
-
-  const withUsage = (base: Omit<PlanAccess, 'monthlyActionsUsed' | 'monthlyActionsRemaining' | 'monthlyQuota'>, quota: number): PlanAccess => {
+  const withUsage = (
+    base: Omit<
+      PlanAccess,
+      'monthlyActionsUsed' | 'monthlyActionsRemaining' | 'monthlyQuota' | 'monthlyUsagePercent' | 'quotaState'
+    >,
+    quota: number,
+  ): PlanAccess => {
+    const safeQuota = Math.max(0, Number.isFinite(quota) ? quota : 0)
     const used = Math.max(0, usage?.actionsUsed ?? 0)
     return {
       ...base,
-      monthlyQuota: quota,
+      monthlyQuota: safeQuota,
       monthlyActionsUsed: used,
-      monthlyActionsRemaining: Math.max(0, quota - used),
+      monthlyActionsRemaining: Math.max(0, safeQuota - used),
+      monthlyUsagePercent: quotaUsagePercentFor(used, safeQuota),
+      quotaState: quotaStateFor(used, safeQuota),
     }
   }
 
@@ -130,7 +155,7 @@ export async function getPlanAccess(userId: string): Promise<PlanAccess> {
       {
         plan: billingPlan,
         billingPlan,
-        planName: planDoc?.name ?? null,
+        planName,
         isPaid: true,
         isAdmin: true,
         expired: false,
@@ -139,9 +164,9 @@ export async function getPlanAccess(userId: string): Promise<PlanAccess> {
         source: 'admin',
         subscriptionStatus: subscription?.status ?? null,
         currentPeriodEnd: subscription?.currentPeriodEnd ?? null,
-        maxSocialAccounts: planDoc?.maxSocialAccounts ?? defaultMaxAccountsForPlan(billingPlan),
+        maxSocialAccounts: planMaxAccounts,
       },
-      planDoc?.monthlyQuota ?? defaultQuotaForPlan(billingPlan),
+      planQuota,
     )
   }
 
@@ -149,13 +174,13 @@ export async function getPlanAccess(userId: string): Promise<PlanAccess> {
   const manual = user.manualAccess === true
   const validSubscription = subscriptionGrantsAccess(subscription)
 
-  if (!paid || manual || validSubscription) {
+  if (paid && (manual || validSubscription)) {
     return withUsage(
       {
         plan: billingPlan,
         billingPlan,
-        planName: planDoc?.name ?? null,
-        isPaid: paid,
+        planName,
+        isPaid: true,
         isAdmin: false,
         expired: false,
         resources: planResources,
@@ -163,29 +188,30 @@ export async function getPlanAccess(userId: string): Promise<PlanAccess> {
         source: user.planSource ?? 'default',
         subscriptionStatus: subscription?.status ?? null,
         currentPeriodEnd: subscription?.currentPeriodEnd ?? null,
-        maxSocialAccounts: planDoc?.maxSocialAccounts ?? defaultMaxAccountsForPlan(billingPlan),
+        maxSocialAccounts: planMaxAccounts,
       },
-      planDoc?.monthlyQuota ?? defaultQuotaForPlan(billingPlan),
+      planQuota,
     )
   }
 
-  // Plano pago sem pagamento válido: mantém a plataforma (free), perde extras.
+  // Sem plano OU plano pago sem pagamento válido (vencido/revogado):
+  // paywall total — nenhum recurso, cota 0, 0 contas. Não existe Free.
   return withUsage(
     {
-      plan: 'free',
+      plan: NO_PLAN_CODE,
       billingPlan,
-      planName: freePlanDoc?.name ?? 'Free',
+      planName: 'Sem plano',
       isPaid: false,
       isAdmin: false,
-      expired: true,
-      resources: freeResources,
-      canExport: freeResources.exportData === true,
+      expired: paid,
+      resources: defaultResourcesForPlan(NO_PLAN_CODE),
+      canExport: false,
       source: user.planSource ?? 'default',
       subscriptionStatus: subscription?.status ?? null,
       currentPeriodEnd: subscription?.currentPeriodEnd ?? null,
-      maxSocialAccounts: freeMaxAccounts,
+      maxSocialAccounts: 0,
     },
-    freeQuota,
+    0,
   )
 }
 

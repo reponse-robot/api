@@ -12,6 +12,7 @@ router.use(requirePlanResource('automations'))
 router.get('/', asyncHandler(AutomationController.list))
 router.post('/', asyncHandler(AutomationController.create))
 router.put('/:automationId', asyncHandler(AutomationController.update))
+router.post('/:automationId/duplicate', asyncHandler(AutomationController.duplicate))
 router.patch('/:automationId/toggle', asyncHandler(AutomationController.toggle))
 router.delete('/:automationId', asyncHandler(AutomationController.remove))
 

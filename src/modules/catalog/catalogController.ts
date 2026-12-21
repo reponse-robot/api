@@ -6,6 +6,8 @@ import tb_users from '../../domains/schemas/tb_users.ts'
 import { authUserId, bool, num, optStr, sendData, sendError, str } from '../../helpers/http.ts'
 import { ensureCatalogSeed, legacyCodesForPlan } from './catalogSeed.ts'
 import {
+  MAX_ACTIVE_PLANS,
+  NO_PLAN_CODE,
   defaultResourcesForPlan,
   fillPlanResources,
   type PlanResources,
@@ -111,32 +113,49 @@ export default class CatalogController {
     const name = str(req.body['name'])
     const code = slugify(str(req.body['code']) || name)
     const priceMonthly = num(req.body['priceMonthly'])
+    const monthlyQuota = num(req.body['monthlyQuota'])
+    const maxAccounts = num(req.body['maxSocialAccounts'])
+    const active = bool(req.body['active'], true)
 
     if (name.length < 2) return sendError(res, 400, 'Informe o nome do plano.')
     if (code.length < 2) return sendError(res, 400, 'Informe um código válido para o plano.')
-    if (Number.isFinite(priceMonthly) && priceMonthly < 0) {
-      return sendError(res, 400, 'O preço não pode ser negativo.')
+    if (code === NO_PLAN_CODE) {
+      return sendError(res, 400, 'O código "free" é reservado para "sem plano" e não pode ser usado.')
+    }
+    if (!Number.isFinite(priceMonthly) || priceMonthly <= 0) {
+      return sendError(res, 400, 'Informe um preço mensal maior que zero. Não existe plano gratuito.')
+    }
+    if (!Number.isFinite(monthlyQuota) || Math.floor(monthlyQuota) < 1) {
+      return sendError(res, 400, 'Informe uma cota mensal de execuções maior que zero.')
+    }
+    if (!Number.isFinite(maxAccounts) || Math.floor(maxAccounts) < 1) {
+      return sendError(res, 400, 'Informe um limite de contas sociais maior ou igual a 1.')
     }
 
     const existing = await tb_plans.findOne({ code }).lean()
     if (existing) return sendError(res, 409, 'Já existe um plano com este código.')
 
+    if (active && (await tb_plans.countDocuments({ active: true })) >= MAX_ACTIVE_PLANS) {
+      return sendError(
+        res,
+        400,
+        `Limite de ${MAX_ACTIVE_PLANS} planos comerciais ativos atingido. Desative ou remova um plano antes de criar outro.`,
+        { code: 'PLAN_LIMIT_REACHED' },
+      )
+    }
+
     const created = await tb_plans.create({
       code,
       name,
       tagline: str(req.body['tagline']),
-      priceMonthly: Number.isFinite(priceMonthly) ? priceMonthly : 0,
+      priceMonthly: Math.round(priceMonthly * 100) / 100,
       features: parseFeatures(req.body['features']),
       resources: parseResources(req.body['resources'], defaultResourcesForPlan(code)),
-      monthlyQuota: Number.isFinite(num(req.body['monthlyQuota']))
-        ? Math.max(0, Math.floor(num(req.body['monthlyQuota'])))
-        : 250,
-      maxSocialAccounts: Number.isFinite(num(req.body['maxSocialAccounts']))
-        ? Math.max(1, Math.floor(num(req.body['maxSocialAccounts'])))
-        : 1,
+      monthlyQuota: Math.floor(monthlyQuota),
+      maxSocialAccounts: Math.floor(maxAccounts),
       highlight: bool(req.body['highlight']),
       position: Number.isFinite(num(req.body['position'])) ? num(req.body['position']) : 0,
-      active: bool(req.body['active'], true),
+      active,
     })
 
     return sendData(res, created.toObject(), 201)
@@ -157,14 +176,28 @@ export default class CatalogController {
     if ('tagline' in req.body) patch['tagline'] = str(req.body['tagline'])
     if ('priceMonthly' in req.body) {
       const priceMonthly = num(req.body['priceMonthly'])
-      if (!Number.isFinite(priceMonthly) || priceMonthly < 0) {
-        return sendError(res, 400, 'Informe um preço válido.')
+      if (!Number.isFinite(priceMonthly) || priceMonthly <= 0) {
+        return sendError(res, 400, 'Informe um preço mensal maior que zero. Não existe plano gratuito.')
       }
-      patch['priceMonthly'] = priceMonthly
+      patch['priceMonthly'] = Math.round(priceMonthly * 100) / 100
     }
     if ('features' in req.body) patch['features'] = parseFeatures(req.body['features'])
     if ('highlight' in req.body) patch['highlight'] = bool(req.body['highlight'])
-    if ('active' in req.body) patch['active'] = bool(req.body['active'], true)
+    if ('active' in req.body) {
+      const nextActive = bool(req.body['active'], true)
+      if (nextActive && !found.active) {
+        const activeCount = await tb_plans.countDocuments({ active: true, id: { $ne: planId } })
+        if (activeCount >= MAX_ACTIVE_PLANS) {
+          return sendError(
+            res,
+            400,
+            `Limite de ${MAX_ACTIVE_PLANS} planos comerciais ativos atingido. Desative outro plano antes de reativar este.`,
+            { code: 'PLAN_LIMIT_REACHED' },
+          )
+        }
+      }
+      patch['active'] = nextActive
+    }
     if ('position' in req.body) {
       const position = num(req.body['position'])
       patch['position'] = Number.isFinite(position) ? position : 0
@@ -175,7 +208,9 @@ export default class CatalogController {
     }
     if ('monthlyQuota' in req.body) {
       const quota = num(req.body['monthlyQuota'])
-      if (!Number.isFinite(quota) || quota < 0) return sendError(res, 400, 'Informe uma cota mensal válida.')
+      if (!Number.isFinite(quota) || quota < 1) {
+        return sendError(res, 400, 'Informe uma cota mensal de execuções maior que zero.')
+      }
       patch['monthlyQuota'] = Math.floor(quota)
     }
     if ('maxSocialAccounts' in req.body) {
@@ -194,8 +229,8 @@ export default class CatalogController {
     const planId = str(req.params['planId'])
     const found = await tb_plans.findOne({ id: planId }).lean()
     if (!found) return sendError(res, 404, 'Plano não encontrado.')
-    if (found.code === 'free') {
-      return sendError(res, 400, 'O plano Free é o padrão e não pode ser excluído.')
+    if (found.code === NO_PLAN_CODE) {
+      return sendError(res, 400, 'O código "free" é reservado para "sem plano" e não é um plano comercial.')
     }
 
     const planCodes = legacyCodesForPlan(found.code)

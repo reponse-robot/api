@@ -13,7 +13,7 @@
   - `status = inactive` → `403` (`ACCOUNT_INACTIVE`).
 - `requireAdmin` valida `req.auth.type === 'admin'` (valor do banco).
 - Cadastro público usa `ADMIN_EMAILS` para promover o dono; os demais nascem `type=user` no
-  plano Free. `ADMIN_STRICT=true` rebaixa admins fora da lista.
+  sentinela `free` (sem plano/sem acesso). `ADMIN_STRICT=true` rebaixa admins fora da lista.
 - `optionalAuth` (rotas públicas que mudam de comportamento com sessão, como
   `/catalog/plans?all=1`) também relê o usuário do banco: token de admin rebaixado/bloqueado não
   mantém privilégios.

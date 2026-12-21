@@ -16,7 +16,7 @@ Autenticação: header `Authorization: Bearer <jwt>`.
 
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
-| POST | `/auth/register` | público | cria conta Free, `status=inactive`, envia verificação (validade 30 min), não devolve sessão |
+| POST | `/auth/register` | público | cria conta **sem plano** (sentinela `free`, sem acesso até assinar), `status=inactive`, envia verificação (validade 30 min), não devolve sessão |
 | POST | `/auth/login` | público | retorna `{ token, user }`; 403 `EMAIL_NOT_VERIFIED` (com e-mail), `ACCOUNT_BLOCKED`, `ACCOUNT_INACTIVE` |
 | POST | `/auth/verify-email` | público | body `{ token }`; ativa a conta e retorna sessão |
 | POST | `/auth/resend-verification` | público | body `{ email }`; resposta genérica, não revela existência de conta |
@@ -55,7 +55,7 @@ nunca sai na resposta. Contas em `ADMIN_EMAILS` já nascem `type=admin` no plano
 | POST | `/users` | cria usuário já verificado/ativo: `{ name, email, password?, sendCredentials?, type, plan, status? }`; `password` vazio gera senha forte aleatória; `sendCredentials: true` envia e-mail; retorna `generatedPassword?` e `credentialsEmail?` (`{ sent, delivered }`) |
 | PUT | `/users/:userId` | atualiza `name`, `email`, `password?`, `sendCredentials?`, `generatePassword?`, `type`, `plan`, `status`; com `sendCredentials: true` e senha vazia gera nova senha forte e envia por e-mail; retorna extras `generatedPassword?`/`credentialsEmail?` |
 | PATCH | `/users/:userId/password` | body `{ newPassword?, password?, generate?, sendEmail?, sendCredentials? }`; redefine senha (manual ou gerada aleatoriamente) e, com `sendEmail`/`sendCredentials`, envia credenciais por e-mail; retorna `generatedPassword?`/`credentialsEmail?` |
-| PATCH | `/users/:userId/plan` | body `{ plan }`; aplica plano (`planSource=admin`; `manualAccess = plan !== 'free'`) |
+| PATCH | `/users/:userId/plan` | body `{ plan }`; aplica plano (`planSource=admin`; `manualAccess = plan !== 'free'`). `free` = "Sem plano (sem acesso)" — usado para revogar; os planos comerciais válidos são `criador`, `pro` e `agencia` |
 | PATCH | `/users/:userId/status` | body `{ status }` (`active`, `inactive`, `blocked`) |
 
 Regras: admin não remove o próprio tipo admin nem bloqueia a si mesmo; e-mail é único.
@@ -142,6 +142,7 @@ contas criadas são compatíveis com health-check, webhook e worker.
 | POST | `/automations` | cria regra |
 | PUT | `/automations/:automationId` | atualiza campos enviados |
 | PATCH | `/automations/:automationId/toggle` | alterna `isActive` (ou aceita `{ isActive }`) |
+| POST | `/automations/:automationId/duplicate` | cria uma cópia da regra para o mesmo usuário com sufixo ` (cópia)` e `isActive: false` (pausada para revisão); valida se a conta social ainda existe |
 | DELETE | `/automations/:automationId` | remove regra |
 
 Campos:
@@ -183,7 +184,7 @@ Redirect público: `GET /r/:slug` (montado na raiz e em `/api/v1/r/:slug`) regis
 (`clickedAt`, `ipHash` com sal, `userAgent`, `referer`), incrementa `totalClicks` e responde 302
 para `targetUrl`. Slug inexistente → 404.
 
-## 7. Atividade (`/activity`)
+## 7. Atividade (`/activity`) — recurso `automations`
 
 `GET /activity?status=&automationId=&socialAccountId=&platform=&limit=&offset=`
 
@@ -202,15 +203,15 @@ para `targetUrl`. Slug inexistente → 404.
 
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
-| GET | `/plan/access` | autenticado | plano efetivo, `billingPlan`, `isAdmin`, `expired`, `resources`, `canExport`, `monthlyQuota`, `monthlyActionsUsed`, `monthlyActionsRemaining`, `maxSocialAccounts`, `labels` |
+| GET | `/plan/access` | autenticado | plano efetivo, `billingPlan`, `isAdmin`, `expired`, `resources`, `canExport`, `monthlyQuota`, `monthlyActionsUsed`, `monthlyActionsRemaining`, `monthlyUsagePercent`, `quotaState` (`none`/`ok`/`warning`/`critical`/`exceeded`), `maxSocialAccounts`, `labels` |
 | GET | `/plan/resources` | público | rótulos dos recursos |
 | POST | `/plan/expire` | admin | executa expiração de assinaturas agora |
 | POST | `/plan/expire-cron` | segredo | mesma rotina para cron externo |
-| GET | `/catalog/plans` | público (opcional auth) | planos ativos; `?all=1` com admin inclui inativos |
+| GET | `/catalog/plans` | público (opcional auth) | planos ativos comerciais (3 pagos: `criador`, `pro`, `agencia`); `?all=1` com admin inclui inativos |
 | GET | `/catalog/plans?all=1` | admin (com sessão relida do banco) | inclui planos inativos |
-| POST | `/catalog/plans` | admin | cria plano |
-| PUT | `/catalog/plans/:planId` | admin | atualiza plano (código travado) |
-| DELETE | `/catalog/plans/:planId` | admin | exclui ou arquiva; nunca exclui `free` |
+| POST | `/catalog/plans` | admin | cria plano pago; exige `priceMonthly > 0`, `monthlyQuota >= 1`, código ≠ `free` e no máximo 3 planos ativos (`400 PLAN_LIMIT_REACHED`) |
+| PUT | `/catalog/plans/:planId` | admin | atualiza plano (código travado); preço > 0, cota >= 1; reativar com 3 ativos retorna `400 PLAN_LIMIT_REACHED` |
+| DELETE | `/catalog/plans/:planId` | admin | exclui ou arquiva (se houver usuários no plano); `free` não é plano comercial e não existe no catálogo |
 | GET | `/catalog/products` | `store` | serviços ativos da loja |
 | GET | `/catalog/products/:slug` | `store` | detalhe do serviço |
 | POST/PUT/DELETE | `/catalog/products[/:productId]` | admin | CRUD de serviços |

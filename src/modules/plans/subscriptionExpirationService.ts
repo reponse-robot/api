@@ -13,12 +13,9 @@ export interface ExpirationResult {
 /**
  * Verificação diária de validade:
  * - assinatura paga vencida (além da tolerância) e sem liberação manual →
- *   o usuário volta para o plano FREE;
+ *   o usuário volta para "sem plano" (sem acesso, paywall);
  * - admin nunca é rebaixado;
  * - quem tem liberação manual (manualAccess) também é preservado.
- *
- * O usuário continua acessando a plataforma (recursos do Free); perde apenas
- * os recursos extras do plano pago.
  */
 export async function expireOverdueSubscriptions(now = new Date()): Promise<ExpirationResult> {
   const expired = await tb_subscriptions
@@ -51,6 +48,7 @@ export async function expireOverdueSubscriptions(now = new Date()): Promise<Expi
     if (normalizePlanCode(user.plan) === 'free') continue
 
     // Se ainda existe outra assinatura válida (ex.: renovação), não rebaixa.
+    // (free aqui é o sentinela interno de "sem plano".)
     const subscriptions = await tb_subscriptions.find({ userId }).lean()
     if (subscriptions.some((subscription) => subscriptionGrantsAccess(subscription, now))) {
       continue

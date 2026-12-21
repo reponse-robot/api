@@ -9,7 +9,7 @@
 | --- | --- |
 | **Fail-closed** | Sem `CAKTO_WEBHOOK_SECRET` o webhook responde `503` e não processa. Produto/oferta sem mapeamento ativo → `FAILED (unmapped-product)` e **nada é concedido**. |
 | **"Quem manda é o código"** | O plano concedido vem **somente** do mapeamento local em `tb_caktoMappings` (`offer.id` tem prioridade sobre `product.id`). Nunca do nome do produto, do nome da oferta ou do valor pago. |
-| **Só os 3 planos pagos** | O mapeamento só aceita `criador`, `pro` ou `agencia` (planos pagos ativos de `tb_plans`). `free` e planos não previstos são recusados pela API. O `free` continua sendo o plano gratuito da plataforma. |
+| **Só os 3 planos pagos** | O mapeamento só aceita `criador`, `pro` ou `agencia` (planos pagos ativos de `tb_plans`). `free` e planos não previstos são recusados pela API. `free` é apenas o sentinela interno de "sem plano / sem acesso" (não há plano gratuito). |
 | **Registro completo** | Comprador sem conta é criado já com o plano pago, `status=active`, `emailVerified=true`, senha forte aleatória (`generatePassword`) e e-mail de credenciais (`sendAccessCredentialsEmail`). |
 | **LGPD / minimização** | Persistimos apenas a allowlist sanitizada: sem `secret`, documento (CPF/CNPJ), telefone, endereço, nascimento ou bloco de cartão/meio de pagamento. E-mail/nome são mantidos para correlação e suporte; retenção configurável. |
 | **Idempotência** | Chave única derivada por evento/pedido em `tb_caktoEvents.providerEventKey`. Reentregas e "Reprocessar" não duplicam concessão. |
@@ -199,7 +199,7 @@ estado não é sobrescrito (`IGNORED / stale-event`).
 | **Ativação/renovação** | `purchase_approved`, `subscription_created`, `subscription_renewed`, `subscription_late_recovered` | aplica o plano do mapeamento local; `manualAccess=false`, `planSource=webhook`; cria conta se o comprador não existir |
 | **Cancelamento** | `subscription_paused`, `subscription_canceled` | assinatura `status=canceled`, `cancelAtPeriodEnd=true`; mantém o plano até o fim do período pago (o cron de expiração derruba depois) |
 | **Inadimplência** | `subscription_late`, `subscription_renewal_refused` | assinatura `status=past_due`; não revoga na hora |
-| **Revogação** | `refund`, `chargeback` | assinatura `canceled`; usuário volta para `free` (preserva `manualAccess=true` e nunca altera admin) |
+| **Revogação** | `refund`, `chargeback` | assinatura `canceled`; usuário volta para `free` = sem plano/sem acesso (preserva `manualAccess=true` e nunca altera admin) |
 | **Ignição (sem efeito)** | `checkout_abandonment`, `initiate_checkout`, `pix_gerado`, `boleto_gerado`, `picpay_gerado`, `purchase_refused`, `purchase_email_failed`, `refund_requested`, `dispute_defense_requested`, `smart_installment_refused`, `openfinance_nubank_gerado`, `oxxo_gerado`, `spei_gerado`, `pse_gerado`, `nequi_gerado`, `pix_expirado` | registra `IGNORED` (`not-actionable`) |
 | **Desconhecidos** | qualquer outro | registra `IGNORED` (`unsupported-event`) |
 
@@ -270,8 +270,8 @@ Schema `tb_caktoMappings`:
 4. Mapeamento com plano não permitido/inativo → `FAILED (plan-unavailable)`.
 
 Os únicos planos concedíveis pelo webhook são os 3 planos pagos comercializados: **Criador**
-(`criador`), **Pro** (`pro`) e **Agência** (`agencia`). O `free` continua existindo como plano
-gratuito da plataforma, mas nunca é concedido por webhook.
+(`criador`), **Pro** (`pro`) e **Agência** (`agencia`). O `free` é apenas o sentinela interno de
+"sem plano / sem acesso" e nunca é concedido por webhook.
 
 ## 6. Processamento, fila e serverless
 
@@ -324,8 +324,8 @@ gratuito da plataforma, mas nunca é concedido por webhook.
   - **Estorno/chargeback:** admin é preservado (`IGNORED / admin-preserved`, intocado) e
     `manualAccess=true` é preservado (`IGNORED / manual-access-preserved`); para usuário comum
     exige assinatura provisionada (senão `FAILED / subscription-not-found`, reprocessável) e
-    então aplica assinatura `canceled` (`cancelAtPeriodEnd=false`) + downgrade para `free`
-    (`manualAccess=false`, `planSource='webhook'`).
+    então aplica assinatura `canceled` (`cancelAtPeriodEnd=false`) + revogação para `free` (sem
+    plano/sem acesso; `manualAccess=false`, `planSource='webhook'`).
   - **Ordenação:** só com timestamp explícito de ocorrência; `eventTime` mais antigo que
     `lastEventAt` → `IGNORED / stale-event`. Sem ocorrência explícita usa `receivedAt`/agora e não
     aplica stale.
@@ -363,7 +363,7 @@ A aba exibe, além da fila FIFO:
   segredos), fallback body secret, tolerância, retenção, contadores por status e botões
   **Atualizar** e **Processar pendentes**.
 - **Mapeamento de produtos/ofertas → planos:** formulário (ID na Cakto, tipo Produto/Oferta,
-  rótulo, plano pago — puxado de `GET /mappings`, nunca Free), lista com toggle ativo/inativo,
+  rótulo, plano pago — puxado de `GET /mappings`, nunca `free`), lista com toggle ativo/inativo,
   editar e excluir; texto explica que o plano vem do mapeamento local (não do nome/valor pago) e
   que sem mapeamento ativo o evento fica como Falha para revisão.
 - **Eventos Cakto:** filtro por status (Recebido/Processado/Falha/Ignorado), busca (pedido,

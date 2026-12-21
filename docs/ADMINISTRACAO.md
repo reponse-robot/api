@@ -1,7 +1,7 @@
 # Administração, planos, cotas e controle de acesso — Comentou (API)
 
 Documento de arquitetura do ambiente administrativo, do catálogo de planos, dos recursos
-liberados por plano, da cota mensal de DMs e do controle de usuários. Vale para a API
+liberados por plano, da cota mensal de execuções e do controle de usuários. Vale para a API
 (`API/`) e para o front (`FRONT/`). A visão de interface está em `FRONT/docs/ADMINISTRACAO.md`.
 
 ## 1. Princípios
@@ -17,7 +17,7 @@ liberados por plano, da cota mensal de DMs e do controle de usuários. Vale para
   Implementação em `planAccessService.ts`:
   `allowAdmin = options.allowAdmin ?? resource !== 'exportData'` e o admin recebe
   `resources.exportData = planResources.exportData === true` (sem bypass).
-- **Cota mensal é consumo atômico.** A cota de DMs/ações por mês fica em `tb_usagePeriods`
+- **Cota mensal é consumo atômico.** A cota de execuções por mês fica em `tb_usagePeriods`
   e é consumida com incremento condicionado (`actionsUsed < quota`), sem depender de leitura
   prévia. A cota só é debitada quando a automação realmente vai enviar resposta/DM.
 - **Cálculos e arquivos no navegador.** PDF/CSV/Excel são gerados no cliente. A API só
@@ -38,7 +38,7 @@ liberados por plano, da cota mensal de DMs e do controle de usuários. Vale para
 | `emailVerified` | boolean | `false` até clicar no link de confirmação |
 | `emailVerificationTokenHash` | string \| null | hash SHA-256 do código (nunca o código puro) |
 | `emailVerificationExpires` | Date \| null | validade de 30 minutos; limpo na ativação/expiração |
-| `plan` | string | código do plano (`free`, `criador`, `pro`, `agencia` ou plano customizado) |
+| `plan` | string | código do plano (`criador`, `pro`, `agencia` ou customizado); `free` = sentinela de "sem plano/sem acesso" |
 | `manualAccess` | boolean | liberação manual do admin; sobrevive a assinatura vencida |
 | `planSource` | `default` \| `admin` \| `webhook` | origem da última mudança |
 | `planUpdatedAt` | Date \| null | auditoria simples |
@@ -59,8 +59,8 @@ para `criador`; `normalizePlanCode()` também trata os dois nomes em qualquer le
 | `code` | string | slug único; é o valor salvo em `user.plan`; não muda após criado |
 | `name` | string | rótulo exibido |
 | `tagline` | string | descrição curta |
-| `priceMonthly` | number | 0 = grátis |
-| `monthlyQuota` | number | cota mensal de DMs/ações (default por plano) |
+| `priceMonthly` | number | preço mensal em reais; planos comerciais exigem > 0 (não existe plano gratuito) |
+| `monthlyQuota` | number | cota mensal de execuções (1 execução = 1 comentário processado; default por plano) |
 | `maxSocialAccounts` | number | máximo de contas sociais conectadas (default por plano) |
 | `features` | string[] | benefícios exibidos na tela de planos |
 | `resources` | objeto de booleanos | catálogo abaixo, preenchido por `fillPlanResources` |
@@ -70,28 +70,33 @@ para `criador`; `normalizePlanCode()` também trata os dois nomes em qualquer le
 
 ### 2.3 Catálogo de recursos (`PLAN_RESOURCE_LABELS`)
 
-| Chave | Rótulo | Free | Criador | Pro | Agência |
+| Chave | Rótulo | Sem plano (`free`) | Criador | Pro | Agência |
 | --- | --- | --- | --- | --- | --- |
-| `automations` | Automações de comentário e DM | ✅ | ✅ | ✅ | ✅ |
-| `socialAccounts` | Contas sociais conectadas | ✅ | ✅ | ✅ | ✅ |
-| `shortLinks` | Links curtos e rastreamento de cliques | ✅ | ✅ | ✅ | ✅ |
-| `analytics` | Relatórios e métricas | ❌ | ✅ | ✅ | ✅ |
+| `automations` | Automações de comentário e DM | ❌ | ✅ | ✅ | ✅ |
+| `socialAccounts` | Contas sociais conectadas | ❌ | ✅ | ✅ | ✅ |
+| `shortLinks` | Links curtos e rastreamento de cliques | ❌ | ✅ | ✅ | ✅ |
+| `analytics` | Relatórios e métricas avançadas | ❌ | ❌ | ✅ | ✅ |
 | `tiktokBeta` | TikTok (beta) | ❌ | ❌ | ✅ | ✅ |
-| `store` | Loja de serviços | ✅ | ✅ | ✅ | ✅ |
-| `exportData` | Exportação de dados | ❌ | ✅ | ✅ | ✅ |
+| `store` | Loja de serviços | ❌ | ✅ | ✅ | ✅ |
+| `exportData` | Exportação completa de dados | ❌ | ❌ | ✅ | ✅ |
 
 Os padrões são apenas o ponto de partida: o admin pode ligar/desligar qualquer recurso em
 qualquer plano. Planos novos herdam os padrões do código; o admin ajusta no painel. A matriz
-tem versão `PLAN_MATRIX_VERSION = 5`; subir o número força a migração dos planos no boot.
+tem versão `PLAN_MATRIX_VERSION = 7`; subir o número força a migração dos 3 planos no boot.
+O antigo plano `free` foi removido do catálogo comercial; `free` é somente o sentinela interno
+de "sem plano" (todos os recursos `false`, cota 0, contas 0).
 
 ### 2.4 Cotas e preços padrão (`DEFAULT_PLAN_*`)
 
-| Plano | Preço de referência | DMs/mês | Contas sociais |
+| Plano | Preço de referência | Execuções/mês | Contas sociais |
 | --- | --- | --- | --- |
-| `free` | R$ 0 | 250 | 1 |
-| `criador` | R$ 49 | 5.000 | 1 |
-| `pro` | R$ 99 | 25.000 | 3 |
-| `agencia` | R$ 199 | 100.000 | 5 |
+| `free` (sem plano, sem documento em `tb_plans`) | R$ 0 | 0 | 0 |
+| `criador` | R$ 39,90 | 5.000 | 1 |
+| `pro` (destaque) | R$ 89,90 | 25.000 | 3 |
+| `agencia` | R$ 179,90 | 100.000 | 5 |
+
+O admin pode alterar preço/cota/contas/recursos, mas a API impõe no máximo **3 planos ativos**,
+**preço > 0** e **cota >= 1**. O código `free` é reservado e não pode ser criado como plano.
 
 ### 2.5 `tb_usagePeriods`
 
@@ -106,7 +111,9 @@ tem versão `PLAN_MATRIX_VERSION = 5`; subir o número força a migração dos p
 condicionado a `actionsUsed < quota` com `$inc: { actionsUsed: 1 }`. Se o período ainda não
 existe, cria com a cota recebida. Retorna `false` quando a cota acabou (o worker registra
 `SKIPPED_QUOTA`). `getPlanAccess()` expõe `monthlyQuota`, `monthlyActionsUsed`,
-`monthlyActionsRemaining` e `maxSocialAccounts`.
+`monthlyActionsRemaining`, `monthlyUsagePercent`, `quotaState` (`none`/`ok`/`warning`/`critical`/`exceeded`)
+e `maxSocialAccounts`. Alertas em 70%/90%/100% (estilo ManyChat), mas sem cobrança de excedente:
+ao atingir 100% as novas execuções ficam pausadas até o próximo ciclo ou upgrade.
 
 ### 2.6 `tb_subscriptions`
 
@@ -221,13 +228,15 @@ mapeamento ativo → `FAILED (unmapped-product)`. Detalhes em [`INTEGRACAO_CAKTO
   quando o plano não tem `exportData`; `isAdmin = true`. O webhook não altera o plano do admin;
   a rotina diária ignora admin.
 - **Usuário comum com plano pago**:
-  - assinatura válida **ou** `manualAccess = true` → recursos do plano;
-  - assinatura vencida/ausente → `plan = free`, `expired = true` e recursos do **Free**. O usuário
-    continua usando a plataforma, mas perde os extras do plano pago.
+  - assinatura válida **ou** `manualAccess = true` → recursos, cota e contas do plano;
+  - assinatura vencida/ausente → **paywall total**: `plan = free`, `expired = true`, recursos todos
+    `false`, cota 0 e 0 contas. Não existe plano gratuito; o usuário precisa renovar/assinar.
+- **Usuário comum sem plano (`plan = free`)**: mesmo paywall, `expired = false`. O painel
+  redireciona para `/planos` e as rotas de recurso respondem `403 PLAN_RESOURCE_REQUIRED`.
 - **Rotina diária** `expireOverdueSubscriptions()`:
   - roda no boot e a cada 24h em servidor fixo (`server.ts`, fora de serverless);
   - `POST /plan/expire` (admin) e `POST /plan/expire-cron` (segredo) permitem disparo manual/cron;
-  - rebaixa para Free quem venceu além da tolerância de 24h, preservando admin e `manualAccess`;
+  - rebaixa para `free` (sem plano/sem acesso) quem venceu além da tolerância de 24h, preservando admin e `manualAccess`;
   - atualiza as assinaturas vencidas para `unpaid`.
 
 ## 4. Endpoints
@@ -237,15 +246,15 @@ mapeamento ativo → `FAILED (unmapped-product)`. Detalhes em [`INTEGRACAO_CAKTO
 | Método | Rota | Acesso |
 | --- | --- | --- |
 | GET | `/catalog/plans` | público (ativos); `?all=1` + admin inclui inativos |
-| POST | `/catalog/plans` | admin (nome, código, descrição, preço, cota, contas, features, resources, ativo, posição) |
-| PUT | `/catalog/plans/:planId` | admin (mesmos campos; código travado) |
-| DELETE | `/catalog/plans/:planId` | admin; com usuários = arquiva (`active:false`), sem usuários = exclui |
+| POST | `/catalog/plans` | admin (nome, código, descrição, preço > 0, cota >= 1, contas >= 1, features, resources, ativo, posição); máximo 3 ativos (`PLAN_LIMIT_REACHED`) |
+| PUT | `/catalog/plans/:planId` | admin (mesmos campos; código travado); preço > 0, cota >= 1, reativar respeita limite de 3 ativos |
+| DELETE | `/catalog/plans/:planId` | admin; com usuários = arquiva (`active:false`), sem usuários = exclui; `free` não existe no catálogo |
 | GET | `/plan/resources` | público (rótulos dos recursos) |
 | GET | `/plan/access` | autenticado (plano + recursos efetivos + cota + labels) |
 | POST | `/plan/expire` | admin: executa a verificação de assinaturas agora |
 | POST | `/plan/expire-cron` | cron externo: mesmo efeito, autenticado por `x-webhook-secret` ou `secret` |
 
-`DELETE` nunca exclui o plano `free`. O código do plano não muda após a criação.
+`free` é o sentinela de sem plano e não tem documento em `tb_plans`; o código do plano não muda após a criação.
 
 ### Usuários (admin)
 
@@ -269,7 +278,7 @@ Regras: e-mail único; senha mínima de 8; admin não desativa nem remove o pró
 administrador; conta `blocked` não loga e perde acesso imediato mesmo com token antigo.
 
 **Origem dos administradores.** O cadastro público (`POST /auth/register`) cria sempre
-`type=user` no plano Free — nunca concede acesso à gestão. A promoção a admin vem de:
+`type=user` no sentinela `free` (sem plano) — nunca concede acesso à gestão. A promoção a admin vem de:
 
 - `ADMIN_EMAILS` (lista separada por vírgula, padrão `pedroorf@gmail.com`): aplicada na
   inicialização e no login; o dono também recebe `pro` + `manualAccess`;
@@ -281,7 +290,7 @@ Com `ADMIN_STRICT=true`, qualquer admin fora de `ADMIN_EMAILS` volta a ser usuá
 
 ### Confirmação de e-mail
 
-1. `POST /auth/register` cria a conta com `status=inactive`, `emailVerified=false`, plano Free e
+1. `POST /auth/register` cria a conta com `status=inactive`, `emailVerified=false`, plano `free` (sem plano/sem acesso) e
    um código aleatório (32 bytes). O banco guarda apenas o hash SHA-256 e a validade de **30
    minutos**; a resposta não devolve token de sessão.
 2. O e-mail aponta para `APP_URL/validate?token=...` (front). A tela `/validate` chama
@@ -333,7 +342,7 @@ cliques, interações, períodos de uso/cota e pedidos. O front gera PDF/CSV/XLS
 | `purchase_approved`, `subscription_created`, `subscription_renewed`, `subscription_late_recovered` | aplica o plano do mapeamento local; `manualAccess=false`, `planSource=webhook`; cria conta se o comprador não existir |
 | `subscription_paused`, `subscription_canceled` | assinatura `status=canceled`, `cancelAtPeriodEnd=true`; mantém o plano até o fim do período pago |
 | `subscription_late`, `subscription_renewal_refused` | assinatura `status=past_due`; não revoga na hora |
-| `refund`, `chargeback` | revoga para `free` (preserva `manualAccess=true` e nunca altera admin) |
+| `refund`, `chargeback` | revoga para `free` = sem plano/sem acesso (preserva `manualAccess=true` e nunca altera admin) |
 | `checkout_abandonment`, `initiate_checkout`, `pix_gerado`, `boleto_gerado`, `picpay_gerado`, `purchase_refused`, `purchase_email_failed`, `refund_requested`, `dispute_defense_requested`, `smart_installment_refused` e demais | `IGNORED` (sem efeito no acesso) |
 
 - **Plano pelo mapeamento local (3 planos pagos):** o plano concedido vem SOMENTE de
@@ -402,14 +411,14 @@ Cards de topo: total de usuários, ativos, desativados e planos ativos.
 
 ### Planos
 
-- “Novo plano”: nome, código, descrição, preço, cota mensal de DMs, máximo de contas sociais,
-  posição, benefícios e **switches de recursos**.
+- “Novo plano” (até 3 ativos): nome, código, descrição, preço > 0, cota mensal de execuções
+  (>= 1), máximo de contas sociais, posição, benefícios e **switches de recursos**.
 - Editar: mesmos campos (código travado) e recursos.
 - Ativar/desativar: botão de energia na linha.
 - Excluir: se houver usuários, arquiva; se não, remove.
-- `free` não pode ser excluído.
+- `free` não está no catálogo comercial (é o sentinela de sem plano) e não pode ser criado.
 - **Verificar assinaturas**: executa `POST /plan/expire` na hora e mostra quantas contas voltaram
-  ao Free (admins e liberações manuais são preservados).
+  para sem plano (admins e liberações manuais são preservados).
 
 ### Usuários
 
@@ -439,12 +448,12 @@ Cards de topo: total de usuários, ativos, desativados e planos ativos.
 
 Página `/exportar`:
 
-- **Free**: botões desabilitados e aviso de upgrade.
-- **Criador/Pro/Agência**: baixa PDF completo (seções), CSV completo (coluna `secao`) e XLSX
+- **Sem plano e Criador**: botões desabilitados e aviso de upgrade (exportação é recurso Pro/Agência).
+- **Pro/Agência**: baixa PDF completo (seções), CSV completo (coluna `secao`) e XLSX
   (uma aba por seção).
 - Admin só exporta se o plano dele tiver `exportData`; a API responde 403 caso contrário.
 - `assertCanExport(plan, allowed)` é chamado dentro das funções de geração, além do botão e da API.
-- Usuário com plano pago vencido cai para o Free e perde a exportação até regularizar.
+- Usuário com plano pago vencido cai para `free` (sem acesso) e perde todos os recursos até regularizar.
 
 Conteúdo: conta, contas sociais (sem tokens), automações, links curtos, cliques, interações,
 cotas e pedidos. O download JSON em Configurações/Privacidade (`/users/me/data`) é um direito
@@ -454,11 +463,13 @@ LGPD e não depende do recurso de exportação.
 
 - `migratePlanCatalog()` roda no boot/primeira requisição:
   - `plus`/`basic` → `criador` (planos e usuários);
-  - cria/atualiza o catálogo `free`, `criador`, `pro`, `agencia` com preço, cota, contas,
-    recursos e benefícios padrão;
+  - cria/atualiza SOMENTE o catálogo pago `criador`, `pro`, `agencia` com preço, cota, contas,
+    recursos, destaque e benefícios padrão; remove o antigo documento `free` de `tb_plans`;
+  - banco novo (vazio) cria os 3 planos; na migração de catálogo antigo garante os 3 uma única vez;
+    depois de removido/desativado pelo admin, um plano não é recriado no boot;
   - converte `entitlements.exportData` em `resources`; preenche todos os recursos e remove o
     campo antigo;
-  - aplica a matriz versão 5 quando `PLAN_MATRIX_VERSION` muda.
+  - aplica a matriz versão 7 quando `PLAN_MATRIX_VERSION` muda.
 - `migrateUserTypes()` converte o antigo `role` em `type` (`admin`/`user`) e remove `role`.
 - `expireOverdueSubscriptions()` roda no boot e a cada 24h em servidor fixo; em serverless, use
   `POST /plan/expire-cron` (cron) com `CRON_SECRET` ou `PAYMENT_WEBHOOK_SECRET`.
@@ -472,11 +483,11 @@ LGPD e não depende do recurso de exportação.
 API:
 
 ```
-src/constants/planAccess.ts                 catálogo de recursos, cotas, preços e defaults (matriz v5)
+src/constants/planAccess.ts                 catálogo de recursos, cotas, preços e defaults (matriz v7; sem plano gratuito)
 src/domains/schemas/tb_users.ts             type, status, plan, manualAccess
 src/domains/schemas/tb_plans.ts             resources, monthlyQuota, maxSocialAccounts
 src/domains/schemas/tb_subscriptions.ts     assinaturas
-src/domains/schemas/tb_usagePeriods.ts      consumo mensal de DMs
+src/domains/schemas/tb_usagePeriods.ts      consumo mensal de execuções
 src/domains/schemas/tb_caktoEvents.ts       log/idempotência do webhook Cakto (payload sanitizado)
 src/domains/schemas/tb_caktoMappings.ts     mapeamento produto/oferta Cakto → plano pago
 src/middleware/auth.middleware.ts           JWT + type/status no banco
@@ -507,11 +518,13 @@ src/types.ts                                contratos de plano/recurso/cota
 
 ## 9. Checklist de verificação
 
-- Free: `GET /export/all` = 403; botões de exportação desabilitados; `/automacoes`, `/contas`,
-  `/links`, `/loja` liberados; `/atividade` e `/dashboard` básicos liberados; analytics bloqueado.
-- Criador: exportação 200 e PDF/CSV/XLSX com os dados; analytics liberado.
-- Pro/Agência: `tiktokBeta` liberado; limites de contas 3 e 5 respeitados; acima do limite a API
-  responde 403/409 com mensagem de plano.
+- Sem plano (`free`): `GET /plan/access` = recursos todos `false`, cota 0, contas 0; `/automacoes`,
+  `/contas`, `/links`, `/atividade`, `/loja`, `/export/all` e `/dashboard/analytics` respondem 403;
+  `/` redireciona para `/planos` no front.
+- Criador: automações/contas/links/loja liberados; `/atividade` liberado; `analytics`, `exportData`
+  e `tiktokBeta` bloqueados (exportação 403; botões desabilitados).
+- Pro/Agência: exportação 200 e PDF/CSV/XLSX com os dados; analytics e `tiktokBeta` liberados;
+  limites de contas 3 e 5 respeitados; acima do limite a API responde 403/409 com mensagem de plano.
 - Admin sem `exportData` no plano: `GET /export/all` = 403 e `canExport=false`; com `exportData`,
   exporta normalmente. Demais recursos seguem liberados por bypass.
 - Admin desliga um recurso: `GET /plan/access` reflete `false`, a rota protegida mostra a tela de
@@ -519,9 +532,9 @@ src/types.ts                                contratos de plano/recurso/cota
 - Admin cria usuário, bloqueia (login e token antigo bloqueados), reativa e troca o plano.
 - Admin cria usuário com `type=admin`: não paga e acessa todos os recursos, salvo exportação sem
   recurso.
-- Assinatura vencida: `GET /plan/access` retorna `plan=free`, `expired=true` e recursos do Free; a
-  plataforma continua acessível. A rotina diária rebaixa o plano salvo para Free.
-- Admin cria plano customizado, atribui a um usuário, exclui (arquiva) e confere recursos.
+- Assinatura vencida: `GET /plan/access` retorna `plan=free`, `expired=true`, recursos todos `false`,
+  cota 0 e 0 contas (paywall). A rotina diária rebaixa o plano salvo para `free` (sem plano).
+- Admin cria plano customizado (respeitando limite de 3 ativos e preço/cota > 0), atribui a um usuário, exclui (arquiva) e confere recursos; tentar criar 4º plano ativo retorna 400 PLAN_LIMIT_REACHED.
 - Webhook: ativa, duplica, cancela, expira e reenvia evento não processado; admin não é alterado.
 - Cota: ao atingir `monthlyQuota`, novas interações ficam `SKIPPED_QUOTA` e a cota exibida em
   `/plan/access` permanece limitada ao total.

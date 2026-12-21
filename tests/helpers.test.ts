@@ -23,44 +23,81 @@ test('currentMonth e monthRange cobrem o mês em UTC', async () => {
   assert.equal(end.toISOString(), '2026-03-01T00:00:00.000Z')
 })
 
-test('matriz de planos normaliza legados e define quotas/recursos', async () => {
+test('matriz de planos: 3 planos pagos, sem Free comercial e paywall para sem plano', async () => {
   const {
+    MAX_ACTIVE_PLANS,
     PLAN_MATRIX_VERSION,
     defaultFeaturesForPlan,
     defaultMaxAccountsForPlan,
+    defaultPriceForPlan,
     defaultQuotaForPlan,
     defaultResourcesForPlan,
     fillPlanResources,
     legacyPlanCodes,
     normalizePlanCode,
     planLabel,
+    quotaStateFor,
+    quotaUsagePercentFor,
   } = await import('../src/constants/planAccess.ts')
 
   assert.equal(normalizePlanCode('basic'), 'criador')
   assert.equal(normalizePlanCode('plus'), 'criador')
   assert.equal(normalizePlanCode('PRO'), 'pro')
+  assert.equal(normalizePlanCode(''), 'free')
   assert.deepEqual(legacyPlanCodes('criador'), ['criador', 'basic', 'plus'])
   assert.equal(planLabel('agencia'), 'Agência')
-  assert.ok(PLAN_MATRIX_VERSION >= 5)
+  assert.equal(planLabel('free'), 'Sem plano')
+  assert.equal(MAX_ACTIVE_PLANS, 3)
+  assert.ok(PLAN_MATRIX_VERSION >= 6)
 
-  assert.equal(defaultQuotaForPlan('free'), 250)
+  // Sem plano (sentinela `free`) não tem cota, contas nem recursos.
+  assert.equal(defaultQuotaForPlan('free'), 0)
+  assert.equal(defaultMaxAccountsForPlan('free'), 0)
+  assert.equal(defaultPriceForPlan('free'), 0)
+  assert.equal(defaultResourcesForPlan('free').automations, false)
+  assert.equal(defaultResourcesForPlan('free').socialAccounts, false)
+  assert.equal(defaultResourcesForPlan('free').shortLinks, false)
+  assert.equal(defaultResourcesForPlan('free').store, false)
+  assert.equal(defaultResourcesForPlan('free').analytics, false)
+  assert.equal(defaultResourcesForPlan('free').exportData, false)
+
+  // 3 planos pagos: Criador / Pro / Agência.
   assert.equal(defaultQuotaForPlan('criador'), 5000)
   assert.equal(defaultQuotaForPlan('pro'), 25000)
   assert.equal(defaultQuotaForPlan('agencia'), 100000)
-  assert.equal(defaultMaxAccountsForPlan('free'), 1)
+  assert.equal(defaultPriceForPlan('criador'), 39.9)
+  assert.equal(defaultPriceForPlan('pro'), 89.9)
+  assert.equal(defaultPriceForPlan('agencia'), 179.9)
+  assert.equal(defaultMaxAccountsForPlan('criador'), 1)
   assert.equal(defaultMaxAccountsForPlan('pro'), 3)
   assert.equal(defaultMaxAccountsForPlan('agencia'), 5)
 
-  assert.equal(defaultResourcesForPlan('free').analytics, false)
-  assert.equal(defaultResourcesForPlan('free').exportData, false)
-  assert.equal(defaultResourcesForPlan('criador').analytics, true)
+  // Matriz de recursos: entrada já opera; Pro+ libera analytics/exportação/TikTok.
+  assert.equal(defaultResourcesForPlan('criador').automations, true)
+  assert.equal(defaultResourcesForPlan('criador').shortLinks, true)
+  assert.equal(defaultResourcesForPlan('criador').store, true)
+  assert.equal(defaultResourcesForPlan('criador').analytics, false)
+  assert.equal(defaultResourcesForPlan('criador').exportData, false)
+  assert.equal(defaultResourcesForPlan('criador').tiktokBeta, false)
+  assert.equal(defaultResourcesForPlan('pro').analytics, true)
+  assert.equal(defaultResourcesForPlan('pro').exportData, true)
   assert.equal(defaultResourcesForPlan('pro').tiktokBeta, true)
-  assert.equal(defaultResourcesForPlan('free').store, true)
+  assert.equal(defaultResourcesForPlan('agencia').exportData, true)
+
+  // Alertas de cota no estilo ManyChat (70/90/100) com teto rígido.
+  assert.equal(quotaStateFor(0, 5000), 'ok')
+  assert.equal(quotaStateFor(3499, 5000), 'ok')
+  assert.equal(quotaStateFor(3500, 5000), 'warning')
+  assert.equal(quotaStateFor(4500, 5000), 'critical')
+  assert.equal(quotaStateFor(5000, 5000), 'exceeded')
+  assert.equal(quotaStateFor(10, 0), 'none')
+  assert.equal(quotaUsagePercentFor(2500, 5000), 50)
 
   const filled = fillPlanResources({ analytics: true }, defaultResourcesForPlan('free'))
   assert.equal(filled.analytics, true)
   assert.equal(filled.exportData, false)
   assert.ok(defaultFeaturesForPlan('agencia').length >= 4)
+  assert.equal(defaultFeaturesForPlan('free').length, 0)
 })
 
 test('spintax escolhe alternativas e renderTemplate substitui variáveis', async () => {
