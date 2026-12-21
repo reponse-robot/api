@@ -24,8 +24,7 @@ import {
   MetaOAuthError,
   buildOAuthUrl,
   discoverMetaAssets,
-  exchangeCodeForToken,
-  exchangeForLongLivedToken,
+  exchangeCodeForUsableToken,
   getMetaOAuthConfig,
   getMetaOAuthStatus,
 } from '../../providers/metaOAuth.ts'
@@ -93,7 +92,14 @@ function isDuplicateKeyError(error: unknown): boolean {
 function sanitizeCandidateMetadata(metadata: Record<string, unknown> | undefined): Record<string, unknown> {
   const safe: Record<string, unknown> = {}
   if (!metadata) return safe
-  for (const key of ['source', 'oauth', 'pageId', 'pageName', 'instagramBusinessId']) {
+  for (const key of [
+    'source',
+    'oauth',
+    'pageId',
+    'pageName',
+    'instagramBusinessId',
+    'clientBusinessId',
+  ]) {
     const value = metadata[key]
     if (typeof value === 'string' || typeof value === 'boolean' || value === null) {
       safe[key] = value
@@ -219,7 +225,9 @@ export default class SocialAccountOAuthController {
 
     let step = 'token_exchange'
     try {
-      const shortLived = await exchangeCodeForToken({
+      // Unified Login: o token do code pode já ser um System User token sem
+      // expiração; fb_exchange_token é opcional e falha nele não aborta.
+      const usableToken = await exchangeCodeForUsableToken({
         code,
         appId: config.appId,
         appSecret: config.appSecret,
@@ -227,21 +235,15 @@ export default class SocialAccountOAuthController {
         version: config.version,
         baseUrl: config.baseUrl,
       })
-
-      step = 'long_lived_token'
-      const longLived = await exchangeForLongLivedToken({
-        accessToken: shortLived.accessToken,
-        appId: config.appId,
-        appSecret: config.appSecret,
-        version: config.version,
-        baseUrl: config.baseUrl,
-      })
+      if (usableToken.longLivedExchangeFailed) {
+        console.warn('[oauth] fb_exchange_token falhou; seguindo com o token original do code')
+      }
 
       step = 'list_assets'
-      const candidates = await discoverMetaAssets(longLived.accessToken, {
+      const candidates = await discoverMetaAssets(usableToken.accessToken, {
         version: config.version,
         baseUrl: config.baseUrl,
-        tokenExpiresAt: longLived.expiresAt,
+        tokenExpiresAt: usableToken.expiresAt,
       })
 
       if (candidates.length === 0) {

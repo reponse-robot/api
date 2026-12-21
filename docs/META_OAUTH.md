@@ -9,9 +9,16 @@ disponível como opção secundária **“Conexão manual (avançado)”**.
   (`META_OAUTH_SCOPES` como fallback), compatível com os casos de uso **“Gerenciar mensagens e
   conteúdo no Instagram”** (Unified Login / Instagram API) e **“Gerenciar tudo na sua Página”**
   (Páginas + Messenger opcional).
-- Tokens: trocados **no servidor** (`code` → token de usuário → token de longa duração), nunca
-  passam pelo navegador, são criptografados com AES-256-GCM (`encryptToken`) e nunca são
+- Tokens: trocados **no servidor** (`code` → token utilizável; `fb_exchange_token` é opcional),
+  nunca passam pelo navegador, são criptografados com AES-256-GCM (`encryptToken`) e nunca são
   retornados pela API nem registrados em log.
+- **Instagram API with Unified Login:** o `config_id` é do Facebook Login for Business e a troca
+  do `code` pode devolver um **Business Integration System User Access Token** (não expira). O
+  Comentou **não depende de `fb_exchange_token`**: se o token já vier sem expiração (`expires_in`
+  ausente/0) ele é usado direto; se `fb_exchange_token` falhar, o fluxo segue com o token
+  original do `code` (nunca aborta por causa do exchange). A descoberta principal das contas
+  Instagram é `GET /me/assigned_instagram_accounts?fields=id,username,name` (paginado), com
+  `/me/accounts` (Páginas + IG vinculado) e `/me/instagram_accounts` como fallback.
 - Contas criadas no mesmo formato do modo manual (`tb_socialAccounts`), então `health-check`,
   webhook `/api/v1/social-accounts/webhooks/meta` e o worker da fila funcionam sem alteração.
 
@@ -27,8 +34,8 @@ disponível como opção secundária **“Conexão manual (avançado)”**.
    verificada). Anote **App ID** → `META_APP_ID` e **App Secret** → `META_APP_SECRET`.
 2. **Adicionar os casos de uso** em *Casos de uso* (Use cases):
    - **Gerenciar mensagens e conteúdo no Instagram** — Unified Login / Instagram API para
-     contas Instagram Professional. Permissões típicas: `instagram_basic`,
-     `instagram_manage_comments`, `instagram_manage_messages`.
+     contas Instagram Professional. Permissões típicas (escopos recomendados):
+     `instagram_basic`, `instagram_manage_comments`, `instagram_manage_messages`.
    - **Gerenciar tudo na sua Página** — Pages / Facebook Login for Business. Permissões típicas:
      `pages_show_list`, `pages_read_engagement`, `pages_manage_engagement`, `pages_messaging`
      (e `business_management` para acesso via Business Manager).
@@ -41,7 +48,10 @@ disponível como opção secundária **“Conexão manual (avançado)”**.
 3. **Adicionar o produto Facebook Login for Business** e criar uma **Configuration** (config_id):
    - Tipo de login: *Login for Business* (ou *General* para testes internos);
    - Marcar as permissões acima;
-   - Token: *User access token* (o Comentou troca pelo token de longa duração no servidor).
+   - Token: *User access token* ou, no **Instagram API with Unified Login**, *Business
+     Integration System User Access Token* (não expira). O Comentou aceita os dois: tenta
+     `fb_exchange_token` apenas quando o token do `code` tem expiração e, se o exchange falhar,
+     usa o token original sem abortar o OAuth.
    - Copiar o **Configuration ID** → `META_LOGIN_CONFIG_ID`. Com ele definido, o diálogo usa
      `config_id` e ignora `META_OAUTH_SCOPES`.
    - Alternativa sem Configuration: deixar `META_LOGIN_CONFIG_ID` vazio e usar
@@ -143,10 +153,13 @@ Front (/contas)                  API Comentou                          Meta
    │                               │ apaga o cookie de nonce (single-use, sempre)
    │                               │ valida state (HMAC + expiração)
    │                               │ exige cookie e compara nonce em tempo constante
-   │                               │ troca code → token curto (no servidor)
-   │                               │ fb_exchange_token → token longo (~60 dias)
-   │                               │ GET /me/accounts (Páginas + IG vinculado)
-   │                               │ GET /me/instagram_accounts (fallback tolerante)
+   │                               │ troca code → token utilizável (System User token sem
+   │                               │ expiração OU token de usuário; fb_exchange opcional e
+   │                               │ falha no exchange usa o token original do code)
+   │                               │ GET /me/assigned_instagram_accounts (principal, paginado)
+   │                               │ GET /me/accounts (Páginas + IG vinculado, se disponível)
+   │                               │ GET /me/instagram_accounts (fallback legado tolerante)
+   │                               │ GET /me?fields=client_business_id (opcional, tolerante)
    │                               │ grava tb_oauthSessions (TTL 15 min, tokens cifrados)
    │◀─ 302 /contas?oauth=<sessionId> (ou ?oauth=empty / ?oauth=error&reason=...)
    │
@@ -191,31 +204,52 @@ Front (/contas)                  API Comentou                          Meta
 
 ## 4. Descoberta e normalização de contas (`providers/metaOAuth.ts`)
 
-1. `GET /<versão>/me/accounts?fields=id,name,access_token,instagram_business_account{id,username,name}&limit=100`
-   (segue `paging.next` somente se for do mesmo host/base configurado, até 5 páginas).
-2. Fallback tolerante para Unified Login/Instagram:
-   `GET /<versão>/me/instagram_accounts?fields=id,username,name,access_token&limit=100`.
-   Qualquer erro (rede, 400, 404, endpoint inexistente) é ignorado e retorna lista vazia.
-   Quando o item traz `access_token`, ele é usado; contas já vinculadas a uma Página têm
-   prioridade e mantêm o token da Página.
-3. `normalizeMetaCandidates` gera candidatos únicos com chave `key = "<PLATFORM>:<externalId>"`:
+### 4.1 Instagram API with Unified Login
+
+No Unified Login, o `/me` representa o **system user** (não um usuário comum) e
+`/me/accounts` pode vir vazio ou falhar sem permissões de Página. Por isso a fonte **principal**
+de contas Instagram é:
+
+1. `GET /<versão>/me/assigned_instagram_accounts?fields=id,username,name&limit=100`
+   (paginado; segue `paging.next` somente se for do mesmo host/base configurado via
+   allowlist, até 5 páginas). Para cada item: `platform='INSTAGRAM'`, `externalId=id`,
+   `username = username || name || id`, `name = name || username || id` e o token é o
+   **próprio System User token** (o mesmo token cobre várias contas IG compartilhadas). Erros
+   viram `MetaOAuthError` com passo `list_assigned_instagram` (mensagem sem token).
+2. Opcional e tolerante: `GET /<versão>/me?fields=client_business_id` para guardar
+   `clientBusinessId` no metadata das contas vindas de `assigned_instagram_accounts` (falha →
+   omitido).
+3. Também consulta `GET /<versão>/me/accounts?fields=id,name,access_token,instagram_business_account{id,username,name}&limit=100`
+   (Páginas + IG vinculado; paginação confiável igual acima). Se `/me/accounts` falhar mas
+   `assigned_instagram_accounts` trouxer contas, o fluxo **continua** (Unified Login sem
+   permissão de Página). Se `/me/accounts` falhar e não houver contas IG utilizáveis, o erro é
+   propagado (`step='list_pages'`).
+4. Fallback legado tolerante (`/me/instagram_accounts?fields=id,username,name,access_token&limit=100`):
+   chamado apenas quando `assigned_instagram_accounts` não retorna contas; qualquer erro (rede,
+   400, 404, endpoint inexistente) retorna lista vazia.
+5. `normalizeMetaCandidates` gera candidatos únicos com chave `key = "<PLATFORM>:<externalId>"`.
+   Páginas são processadas primeiro, então um IG vinculado a Página tem prioridade (token da
+   Página + `pageId`) e não é duplicado pelo `assigned_instagram_accounts`.
 
 | Plataforma | `externalId` | `username` / `name` | Token | `metadata` |
 | --- | --- | --- | --- | --- |
 | `FACEBOOK` | `page.id` | `page.name` | `page.access_token` | `{ source: 'oauth', oauth: true, pageId, pageName }` |
 | `INSTAGRAM` (vinculado à Página) | `instagram_business_account.id` | `ig.username \|\| ig.name \|\| page.name` / `ig.name \|\| username \|\| page.name` | token da Página (ou do IG se presente) | `{ source: 'oauth', oauth: true, pageId: page.id, pageName: page.name, instagramBusinessId: ig.id }` |
-| `INSTAGRAM` (fallback `/me/instagram_accounts`) | `ig.id` | `ig.username \|\| ig.name \|\| ig.id` / idem | `access_token` do item (obrigatório) | `{ source: 'oauth', oauth: true, pageId: null, pageName: null, instagramBusinessId: ig.id }` |
+| `INSTAGRAM` (Unified Login `/me/assigned_instagram_accounts`) | `ig.id` | `ig.username \|\| ig.name \|\| ig.id` / `ig.name \|\| username \|\| ig.id` | **System User token** (o token da descoberta) | `{ source: 'unified_login', oauth: true, instagramBusinessId: ig.id, clientBusinessId? }` |
+| `INSTAGRAM` (fallback legado `/me/instagram_accounts`) | `ig.id` | `ig.username \|\| ig.name \|\| ig.id` / idem | `access_token` do item (obrigatório) | `{ source: 'oauth', oauth: true, pageId: null, pageName: null, instagramBusinessId: ig.id }` |
 
 - Páginas sem `access_token` não viram candidato `FACEBOOK` (o respectivo IG ainda pode ser
   candidato se tiver token próprio).
-- `username` é normalizado sem `@`; `tokenExpiresAt` recebe a expiração do token de longa
-  duração (~60 dias) quando a Meta informa `expires_in`.
+- `username` é normalizado sem `@`; `tokenExpiresAt` é `null` quando o token não expira
+  (System User token / resposta sem `expires_in`) ou a expiração calculada (~60 dias) quando a
+  Meta informa `expires_in`.
+- O token do `code` é trocado em `/oauth/access_token` (com `redirect_uri`); se a resposta não
+  trouxer `expires_in` (ou `expires_in <= 0`), o Comentou **não chama** `fb_exchange_token` e usa
+  o token direto. Se chamar e o `fb_exchange_token` falhar, segue com o token original do `code`
+  (o callback não aborta). `exchangeForLongLivedToken` continua exportado para o fluxo clássico e
+  testes.
 - Erros da Graph API viram `MetaOAuthError { message amigável, step, httpStatus, metaCode }` —
   a mensagem **nunca** contém URL, `client_secret`, `code` ou token.
-- O endpoint `/me/instagram_accounts` pode não existir para todos os tipos de app/versão; por
-  isso é tolerante. O caminho garantido para Instagram Professional é o vinculado a uma Página
-  em `/me/accounts` (caso de uso “Gerenciar mensagens e conteúdo no Instagram” com Unified Login
-  expõe esse vínculo quando as permissões são concedidas).
 
 ## 5. Modelo de dados — `tb_oauthSessions`
 
@@ -407,7 +441,7 @@ Candidato público (`GET session`):
 | `src/helpers/oauthCookie.ts` | cookie HttpOnly do nonce (`serializeOAuthNonceCookie`, `clearOAuthNonceCookie`, `readCookie`, `oauthNonceMatches`) |
 | `src/config/cors.ts` / `src/server.ts` | CORS com `credentials: true` e callback de origem existente |
 | `src/middleware/rateLimit.middleware.ts` | rate limit em memória com opção `userScoped` (IP e usuário) |
-| `src/providers/metaOAuth.ts` | URL do diálogo, status/validação de redirect HTTPS, troca de code, token longo, `/me/accounts`, `/me/instagram_accounts`, normalização |
+| `src/providers/metaOAuth.ts` | URL do diálogo, status/validação de redirect HTTPS, troca de code/token utilizável (System User token ou `fb_exchange` opcional), `/me/assigned_instagram_accounts`, `/me/accounts`, `/me/instagram_accounts`, `client_business_id`, normalização |
 | `src/domains/schemas/tb_oauthSessions.ts` | sessão temporária com tokens criptografados e índice TTL |
 | `src/domains/schemas/tb_userLocks.ts` | lock atômico por usuário (`_id = userId`, `token`, `expiresAt` TTL) |
 | `src/modules/socialAccounts/socialAccountOAuthController.ts` | status, start (state+cookie), callback (state+cookie), session, complete (lock/planejamento/rollback), cancel |
@@ -415,36 +449,35 @@ Candidato público (`GET session`):
 | `src/modules/socialAccounts/userLockService.ts` | aquisição/liberação do lock por usuário (`acquireUserLock`) |
 | `src/modules/socialAccounts/socialAccountRouter.ts` | callback público + rotas autenticadas com rate limits |
 | `src/modules/socialAccounts/socialAccountController.ts` | criação manual sob o lock por usuário |
-| `tests/oauth.test.ts` | testes de state/nonce/cookie, allowlist, redirect HTTPS, URL, normalização, trocas de token (fetch fake), fallback, paginação, plano e snapshot de rollback |
+| `tests/oauth.test.ts` | testes de state/nonce/cookie, allowlist, redirect HTTPS, URL, normalização, trocas de token (fetch fake), Unified Login (`assigned_instagram_accounts` paginado + `client_business_id` + dedupe com Página + System User token sem `fb_exchange` e fallback quando exchange falha), paginação, plano e snapshot de rollback |
 | `FRONT/src/pages/Accounts.tsx` | botão principal (também no limite, para reconexão), modal de seleção, toasts, retorno `?oauth=` e tratamento de erro |
 | `FRONT/src/lib/api.ts` / `FRONT/src/types.ts` | `credentials: 'include'`, `oauthStatus`, `oauthStart`, `oauthSession`, `oauthComplete`, `oauthCancel` e tipos |
 
 ## 10. Testes e limitações
 
-- Coberto por testes unitários (`npm test` em `API/`, 25 testes): `oauthState`
-  (válido, adulterado, expirado, segredo errado, formato inválido), `createOAuthState`
-  (nonce/TTL), cookie de nonce (atributos, `Secure` só em produção, leitura, limpeza,
-  comparação), allowlist de motivos, `isValidOAuthRedirectUri`/`getMetaOAuthStatus`
-  (HTTPS obrigatório em produção), `buildOAuthUrl` (`config_id` vs `scope`),
+- Coberto por testes unitários (`npm test` em `API/`, 49 testes no total; ver `tests/oauth.test.ts`):
+  `oauthState` (válido, adulterado, expirado, segredo errado, formato inválido),
+  `createOAuthState` (nonce/TTL), cookie de nonce, allowlist de motivos,
+  `isValidOAuthRedirectUri`/`getMetaOAuthStatus`, `buildOAuthUrl` (`config_id` vs `scope`),
   `normalizeMetaCandidates`, `exchangeCodeForToken`, `exchangeForLongLivedToken`,
-  `discoverMetaAssets` (fallback IG tolerante a 404), paginação confiável,
-  `planOAuthSelection`, `toRestorableSnapshot` e `lockExpiresAt` — os de rede usam `fetch`
-  injetado.
+  `exchangeCodeForUsableToken` (System User sem expiração não chama `fb_exchange`; exchange com
+  sucesso; falha no exchange usa token original), `fetchAssignedInstagramAccounts` (paginação
+  confiável + allowlist de host + erro sanitizado), `discoverMetaAssets` (assigned como fonte
+  principal, `client_business_id`, dedupe com IG vinculado à Página, `/me/accounts` falhando sem
+  quebrar o Unified Login, fallback legado tolerante), paginação, `planOAuthSelection`,
+  `toRestorableSnapshot` e `lockExpiresAt` — os de rede usam `fetch` injetado.
 - **Não testado contra a Meta real** nesta entrega: a autorização no diálogo, as permissões do
-  app, o `/me/instagram_accounts` real e a revogação/expiração de tokens dependem do app Meta
-  configurado e aprovado. O cookie em navegador real entre domínios distintos também depende de
-  front e API serem same-site; valide no ambiente de deploy (idealmente subdomínios do mesmo
-  domínio, HTTPS) antes de publicar.
+  app, `assigned_instagram_accounts`/`client_business_id` reais e a revogação/expiração de
+  tokens dependem do app Meta configurado e aprovado. O cookie em navegador real entre domínios
+  distintos também depende de front e API serem same-site; valide no ambiente de deploy
+  (idealmente subdomínios do mesmo domínio, HTTPS) antes de publicar.
 - Os testes unitários não sobem MongoDB: a aquisição real do lock em `tb_userLocks`, o claim
   atômico da sessão e o rollback de contas são exercitados via helpers puros e devem ser
   validados em teste de integração/homologação com banco real.
-- **Não testado contra a Meta real** nesta entrega: a autorização no diálogo, as permissões do
-  app, o `/me/instagram_accounts` real e a revogação/expiração de tokens dependem do app Meta
-  configurado e aprovado. Valide em modo Development com uma Página de teste e um Instagram
-  Professional vinculado antes de publicar.
 - O fluxo não cobre Instagram Basic Display (não permite comentários/DMs) nem login nativo do
   Instagram fora do Facebook Login for Business. Para Instagram sem Página vinculada, o
-  candidato depende do fallback `/me/instagram_accounts` retornar a conta com token.
+  candidato vem de `assigned_instagram_accounts` (Unified Login) ou do fallback legado
+  `/me/instagram_accounts`.
 
 ## 11. Solução de problemas
 
@@ -454,7 +487,7 @@ Candidato público (`GET session`):
 | `POST /oauth/start` → `503 META_OAUTH_NOT_CONFIGURED` | mesma causa acima (API sem env de OAuth ou redirect ausente/inválido em produção) |
 | Retorno `?oauth=error&reason=invalid_state` | `state` expirado (`META_OAUTH_STATE_TTL_MS`), adulterado, `JWT_KEY` diferente entre start e callback (instâncias com segredos distintos), **cookie `comentou_oauth_nonce` ausente** (outro navegador, cookie bloqueado, front/API cross-site) ou nonce divergente. Refazer a conexão no mesmo navegador; em produção garantir front/API same-site e HTTPS |
 | `Set-Cookie` do nonce não aparece no navegador após `POST /oauth/start` | CORS sem `credentials: true` na API, front sem `credentials: 'include'`, ou front/API em sites diferentes bloqueando cookie `SameSite=Lax`. Conferir `server.ts`/`cors.ts` e `FRONT/src/lib/api.ts` |
-| Retorno `?oauth=empty` | Nenhuma Página/IG utilizável: o usuário não é admin da Página, o app não recebeu `pages_show_list`, o IG não está vinculado à Página ou as permissões do `config_id`/escopos não foram marcadas |
+| Retorno `?oauth=empty` | Nenhuma conta utilizável: `assigned_instagram_accounts` e `/me/accounts` vieram vazios (permissões `instagram_basic`/`instagram_manage_comments`/`instagram_manage_messages`/`pages_show_list` não concedidas no `config_id`/escopos ou nenhuma conta IG atribuída ao system user/Página) |
 | Retorno `?oauth=error&reason=meta_error` | Redirect URI diferente do cadastrado, App Secret incorreto, `code` já usado/expirado ou permissão negada. Conferir logs da API (`[oauth] callback falhou em <step>`) e o painel da Meta |
 | `403 ACCOUNT_LIMIT_REACHED` no complete | Seleção tem mais contas novas do que as vagas do plano (`available`). A sessão é restaurada e o front refaz a leitura: desmarque contas ou faça upgrade |
 | `409 ACCOUNT_ALREADY_CONNECTED` no complete | Conta já conectada em outro usuário do Comentou (inclusive corrida no índice único). Rollback + sessão restaurada; o front refaz a leitura e a conta aparece como “Indisponível” — desmarque-a e tente de novo |

@@ -103,6 +103,16 @@ Review e variáveis) está em [`META_OAUTH.md`](META_OAUTH.md). Resumo:
 5. O usuário conecta as contas pelo botão **“Conectar com Instagram/Facebook”** em `/contas`
    (OAuth oficial — ver [`META_OAUTH.md`](META_OAUTH.md)); o modo **“Conexão manual
    (avançado)”** continua disponível para colar um token de longa duração manualmente.
+   No **Instagram API with Unified Login**, a troca do `code` pode retornar um Business
+   Integration System User Access Token (sem expiração): o Comentou não exige
+   `fb_exchange_token` (só tenta quando o token tem `expires_in`; falha no exchange usa o token
+   original) e descobre as contas Instagram por
+   `GET /me/assigned_instagram_accounts?fields=id,username,name` (paginado), mantendo
+   `/me/accounts` para Páginas/IG vinculado e `/me/instagram_accounts` como fallback legado.
+   Escopos recomendados: `instagram_basic`, `instagram_manage_comments`,
+   `instagram_manage_messages` (Instagram) + `pages_show_list`, `pages_read_engagement`,
+   `pages_manage_engagement`, `pages_messaging` (Páginas) + `business_management`.
+   `GET /me?fields=client_business_id` é opcional (guardado em metadata quando disponível).
 
 ## 7. Conexão das contas: OAuth oficial e modo manual
 
@@ -126,9 +136,12 @@ Review e variáveis) está em [`META_OAUTH.md`](META_OAUTH.md). Resumo:
 
 ## 8. Limitações conhecidas
 
-- O fluxo OAuth cobre Facebook Login for Business (Páginas + Instagram Professional vinculado e
-  fallback tolerante `/me/instagram_accounts`); Instagram Basic Display não é usado (não permite
-  comentários/DMs). O fallback de IG sem Página depende do endpoint existir para o tipo de app.
+- O fluxo OAuth cobre Facebook Login for Business / Instagram API with Unified Login (System
+  User token sem `fb_exchange` obrigatório, `/me/assigned_instagram_accounts` paginado para
+  várias contas IG compartilhadas, Páginas + IG vinculado via `/me/accounts` e fallback legado
+  tolerante `/me/instagram_accounts`). Instagram Basic Display não é usado (não permite
+  comentários/DMs). O fallback legado `/me/instagram_accounts` depende do endpoint existir para
+  o tipo de app; no Unified Login a fonte principal é `assigned_instagram_accounts`.
 - Envios reais e autorização de usuários externos dependem das permissões e da revisão do app
   na Meta (App Review / modo Live); em modo Development só contas com papel no app autorizam.
 - TikTok permanece apenas como marcador de plano (`tiktokBeta`) até a integração oficial.

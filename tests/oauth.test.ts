@@ -353,7 +353,11 @@ test('discoverMetaAssets ignora falha do fallback Instagram e normaliza Páginas
     }),
   })
 
-  assert.deepEqual(requested.sort(), ['/v21.0/me/accounts', '/v21.0/me/instagram_accounts'])
+  assert.deepEqual(requested.sort(), [
+    '/v21.0/me/accounts',
+    '/v21.0/me/assigned_instagram_accounts',
+    '/v21.0/me/instagram_accounts',
+  ])
   assert.deepEqual(
     candidates.map((candidate) => `${candidate.platform}:${candidate.externalId}`),
     ['FACEBOOK:page-10', 'INSTAGRAM:ig-10'],
@@ -424,6 +428,268 @@ test('fetchMetaPages pagina apenas em URLs confiáveis do mesmo host', async () 
   })
   assert.equal(evilCalls.length, 1)
   assert.equal(only.length, 1)
+})
+
+test('exchangeCodeForUsableToken: System User sem expiração não chama fb_exchange e falha no exchange usa o token original', async () => {
+  const { exchangeCodeForUsableToken } = await import('../src/providers/metaOAuth.ts')
+  const now = 1_800_000_000_000
+  const baseInput = {
+    code: 'codigo-123',
+    appId: 'app-1',
+    appSecret: 'segredo',
+    redirectUri: 'https://api.exemplo.com/cb',
+    version: 'v21.0',
+    baseUrl: 'https://graph.facebook.com',
+    now,
+  }
+
+  // 1) Token de system user sem expires_in: já é utilizável, não tenta fb_exchange.
+  const sysCalls: URL[] = []
+  const systemToken = await exchangeCodeForUsableToken({
+    ...baseInput,
+    fetchImpl: fakeFetch((url) => {
+      sysCalls.push(url)
+      return jsonResponse({ access_token: 'token-system-user', token_type: 'bearer' })
+    }),
+  })
+  assert.equal(sysCalls.length, 1)
+  assert.equal(sysCalls[0]?.pathname, '/v21.0/oauth/access_token')
+  assert.equal(sysCalls[0]?.searchParams.get('grant_type'), null)
+  assert.equal(systemToken.accessToken, 'token-system-user')
+  assert.equal(systemToken.expiresIn, null)
+  assert.equal(systemToken.expiresAt, null)
+  assert.equal(systemToken.usedOriginalToken, true)
+  assert.equal(systemToken.longLivedExchangeFailed, false)
+
+  // 2) Token com expires_in: tenta fb_exchange e usa o token longo quando funciona.
+  const longCalls: URL[] = []
+  const longLived = await exchangeCodeForUsableToken({
+    ...baseInput,
+    fetchImpl: fakeFetch((url) => {
+      longCalls.push(url)
+      if (url.searchParams.get('grant_type') === 'fb_exchange_token') {
+        return jsonResponse({ access_token: 'token-longo', expires_in: 5_184_000 })
+      }
+      return jsonResponse({ access_token: 'token-curto', expires_in: 3600 })
+    }),
+  })
+  assert.equal(longCalls.length, 2)
+  assert.equal(longLived.accessToken, 'token-longo')
+  assert.equal(longLived.usedOriginalToken, false)
+  assert.equal(longLived.longLivedExchangeFailed, false)
+  assert.equal(longLived.expiresAt?.getTime(), now + 5_184_000 * 1000)
+
+  // 3) fb_exchange falha (ex.: token de system user/erro Meta): NÃO aborta,
+  // segue com o token original do code e calcula expiração a partir de expires_in.
+  const fallbackCalls: URL[] = []
+  const fallback = await exchangeCodeForUsableToken({
+    ...baseInput,
+    fetchImpl: fakeFetch((url) => {
+      fallbackCalls.push(url)
+      if (url.searchParams.get('grant_type') === 'fb_exchange_token') {
+        return jsonResponse({ error: { code: 190, message: 'fb_exchange failed' } }, 400)
+      }
+      return jsonResponse({ access_token: 'token-original', expires_in: 3600 })
+    }),
+  })
+  assert.equal(fallbackCalls.length, 2)
+  assert.equal(fallback.accessToken, 'token-original')
+  assert.equal(fallback.usedOriginalToken, true)
+  assert.equal(fallback.longLivedExchangeFailed, true)
+  assert.equal(fallback.expiresAt?.getTime(), now + 3600 * 1000)
+})
+
+test('fetchAssignedInstagramAccounts pagina no mesmo host, usa system user token e sanitiza erro', async () => {
+  const { MetaOAuthError, fetchAssignedInstagramAccounts } = await import('../src/providers/metaOAuth.ts')
+  const calls: URL[] = []
+  const firstPage = 'https://graph.facebook.com/v21.0/me/assigned_instagram_accounts?after=cursor-2&access_token=token-system-user'
+  const accounts = await fetchAssignedInstagramAccounts('token-system-user', {
+    version: 'v21.0',
+    baseUrl: 'https://graph.facebook.com',
+    fetchImpl: fakeFetch((url) => {
+      calls.push(url)
+      if (url.searchParams.get('after') === 'cursor-2') {
+        return jsonResponse({ data: [{ id: 'ig-2', username: '', name: 'Conta Dois' }] })
+      }
+      return jsonResponse({
+        data: [{ id: 'ig-1', username: 'conta.um', name: 'Conta Um' }],
+        paging: { next: firstPage },
+      })
+    }),
+  })
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0]?.pathname, '/v21.0/me/assigned_instagram_accounts')
+  assert.equal(calls[0]?.searchParams.get('fields'), 'id,username,name')
+  assert.equal(calls[0]?.searchParams.get('limit'), '100')
+  assert.equal(calls[0]?.searchParams.get('access_token'), 'token-system-user')
+  assert.deepEqual(
+    accounts.map((account) => ({
+      id: account.id,
+      username: account.username,
+      name: account.name,
+      accessToken: account.accessToken,
+      source: account.source,
+    })),
+    [
+      { id: 'ig-1', username: 'conta.um', name: 'Conta Um', accessToken: 'token-system-user', source: 'unified_login' },
+      { id: 'ig-2', username: '', name: 'Conta Dois', accessToken: 'token-system-user', source: 'unified_login' },
+    ],
+  )
+
+  // Próxima página em outro host é ignorada (não vaza o token).
+  const evilCalls: URL[] = []
+  const limited = await fetchAssignedInstagramAccounts('token', {
+    version: 'v21.0',
+    baseUrl: 'https://graph.facebook.com',
+    fetchImpl: fakeFetch((url) => {
+      evilCalls.push(url)
+      return jsonResponse({
+        data: [{ id: 'ig-1', username: 'a' }],
+        paging: { next: 'https://atacante.exemplo/roubar?access_token=token' },
+      })
+    }),
+  })
+  assert.equal(evilCalls.length, 1)
+  assert.equal(limited.length, 1)
+
+  // Erro da Meta vira MetaOAuthError tratado, sem token na mensagem.
+  await assert.rejects(
+    () =>
+      fetchAssignedInstagramAccounts('token-super-secreto', {
+        version: 'v21.0',
+        baseUrl: 'https://graph.facebook.com',
+        fetchImpl: fakeFetch(() =>
+          jsonResponse(
+            { error: { message: 'Invalid OAuth access token token-super-secreto', code: 190 } },
+            401,
+          ),
+        ),
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof MetaOAuthError)
+      assert.equal(error.step, 'list_assigned_instagram')
+      assert.equal(error.httpStatus, 401)
+      assert.equal(error.metaCode, 190)
+      assert.ok(!error.message.includes('token-super-secreto'))
+      return true
+    },
+  )
+})
+
+test('discoverMetaAssets usa assigned_instagram_accounts, client_business_id e deduplica IG da Página', async () => {
+  const { discoverMetaAssets } = await import('../src/providers/metaOAuth.ts')
+  const requested: string[] = []
+  const candidates = await discoverMetaAssets('system-token', {
+    version: 'v21.0',
+    baseUrl: 'https://graph.facebook.com',
+    tokenExpiresAt: null,
+    fetchImpl: fakeFetch((url) => {
+      requested.push(url.pathname)
+      if (url.pathname.endsWith('/me/accounts')) {
+        return jsonResponse({
+          data: [
+            {
+              id: 'page-1',
+              name: 'Página Um',
+              access_token: 'page-token',
+              instagram_business_account: { id: 'ig-linked', username: 'linked' },
+            },
+          ],
+        })
+      }
+      if (url.pathname.endsWith('/me/assigned_instagram_accounts')) {
+        return jsonResponse({
+          data: [
+            { id: 'ig-linked', username: 'linked', name: 'Linked' },
+            { id: 'ig-shared-1', username: 'shared.um', name: 'Conta Compartilhada 1' },
+            { id: 'ig-shared-2', username: '', name: 'Conta Dois' },
+          ],
+        })
+      }
+      if (url.pathname.endsWith('/me')) {
+        assert.equal(url.searchParams.get('fields'), 'client_business_id')
+        assert.equal(url.searchParams.get('access_token'), 'system-token')
+        return jsonResponse({ client_business_id: 'cb-123' })
+      }
+      if (url.pathname.endsWith('/me/instagram_accounts')) {
+        throw new Error('legado não deveria ser chamado quando assigned retorna contas')
+      }
+      return jsonResponse({}, 404)
+    }),
+  })
+
+  assert.ok(requested.includes('/v21.0/me/assigned_instagram_accounts'))
+  assert.ok(!requested.includes('/v21.0/me/instagram_accounts'))
+  assert.deepEqual(
+    candidates.map((candidate) => candidate.key),
+    ['FACEBOOK:page-1', 'INSTAGRAM:ig-linked', 'INSTAGRAM:ig-shared-1', 'INSTAGRAM:ig-shared-2'],
+  )
+
+  // IG vinculado à Página tem prioridade e não duplica com assigned_instagram_accounts.
+  const linked = candidates[1]
+  assert.ok(linked)
+  assert.equal(linked.platform, 'INSTAGRAM')
+  assert.equal(linked.externalId, 'ig-linked')
+  assert.equal(linked.accessToken, 'page-token')
+  assert.equal(linked.pageId, 'page-1')
+  assert.equal(linked.metadata['source'], 'oauth')
+
+  // Contas IG compartilhadas do Unified Login usam o System User token.
+  const shared1 = candidates[2]
+  assert.ok(shared1)
+  assert.equal(shared1.platform, 'INSTAGRAM')
+  assert.equal(shared1.externalId, 'ig-shared-1')
+  assert.equal(shared1.username, 'shared.um')
+  assert.equal(shared1.name, 'Conta Compartilhada 1')
+  assert.equal(shared1.accessToken, 'system-token')
+  assert.equal(shared1.pageId, null)
+  assert.equal(shared1.tokenExpiresAt, null)
+  assert.deepEqual(shared1.metadata, {
+    source: 'unified_login',
+    oauth: true,
+    instagramBusinessId: 'ig-shared-1',
+    clientBusinessId: 'cb-123',
+  })
+
+  const shared2 = candidates[3]
+  assert.ok(shared2)
+  assert.equal(shared2.username, 'Conta Dois')
+  assert.equal(shared2.name, 'Conta Dois')
+  assert.equal(shared2.accessToken, 'system-token')
+})
+
+test('discoverMetaAssets segue com Unified Login quando /me/accounts falha sem permissão de Página', async () => {
+  const { discoverMetaAssets } = await import('../src/providers/metaOAuth.ts')
+  const candidates = await discoverMetaAssets('system-token', {
+    version: 'v21.0',
+    baseUrl: 'https://graph.facebook.com',
+    tokenExpiresAt: null,
+    fetchImpl: fakeFetch((url) => {
+      if (url.pathname.endsWith('/me/accounts')) {
+        return jsonResponse({ error: { message: '(#200) sem permissão de páginas', code: 200 } }, 403)
+      }
+      if (url.pathname.endsWith('/me/assigned_instagram_accounts')) {
+        return jsonResponse({ data: [{ id: 'ig-a', username: 'conta.a', name: 'Conta A' }] })
+      }
+      if (url.pathname.endsWith('/me')) {
+        return jsonResponse({ client_business_id: 'cb-999' })
+      }
+      return jsonResponse({}, 404)
+    }),
+  })
+  assert.deepEqual(
+    candidates.map((candidate) => candidate.key),
+    ['INSTAGRAM:ig-a'],
+  )
+  const candidate = candidates[0]
+  assert.ok(candidate)
+  assert.equal(candidate.accessToken, 'system-token')
+  assert.deepEqual(candidate.metadata, {
+    source: 'unified_login',
+    oauth: true,
+    instagramBusinessId: 'ig-a',
+    clientBusinessId: 'cb-999',
+  })
 })
 
 test('createOAuthState vincula nonce ao state e calcula Max-Age do cookie', async () => {

@@ -281,11 +281,90 @@ export async function exchangeForLongLivedToken(input: ExchangeLongLivedInput): 
   return { accessToken, expiresIn, expiresAt }
 }
 
+export interface ExchangeCodeForUsableTokenInput extends ExchangeCodeInput {
+  /** Relógio injetável para testes (cálculo de expiração). */
+  now?: number
+  /** Quando true, não tenta `fb_exchange_token` (usa o token original do code). */
+  skipLongLivedExchange?: boolean
+}
+
+export interface UsableTokenResult extends LongLivedTokenResult {
+  /** true quando o token final é o próprio token retornado pelo `code`. */
+  usedOriginalToken: boolean
+  /** true quando `fb_exchange_token` foi tentado e falhou (seguiu com o original). */
+  longLivedExchangeFailed: boolean
+}
+
+/**
+ * Fluxo de token compatível com Instagram API with Unified Login e com o
+ * Login clássico:
+ *
+ * - troca o `code` por token em `/oauth/access_token`;
+ * - se o token já vier sem expiração (Business Integration System User Access
+ *   Token — `expires_in` ausente ou <= 0), NÃO tenta `fb_exchange_token`: ele
+ *   já é utilizável e não expira;
+ * - caso contrário tenta `fb_exchange_token` (token de usuário de longa
+ *   duração) e, se o exchange falhar por qualquer motivo, segue com o token
+ *   original do `code` (com `expiresAt` calculado a partir de `expires_in`,
+ *   quando presente) em vez de abortar o OAuth.
+ */
+export async function exchangeCodeForUsableToken(
+  input: ExchangeCodeForUsableTokenInput,
+): Promise<UsableTokenResult> {
+  const original = await exchangeCodeForToken(input)
+  const now = input.now ?? Date.now()
+  const originalExpiresAt =
+    original.expiresIn !== null && original.expiresIn > 0
+      ? new Date(now + original.expiresIn * 1000)
+      : null
+
+  if (original.expiresIn === null || original.expiresIn <= 0 || input.skipLongLivedExchange) {
+    return {
+      accessToken: original.accessToken,
+      expiresIn: original.expiresIn,
+      expiresAt: originalExpiresAt,
+      usedOriginalToken: true,
+      longLivedExchangeFailed: false,
+    }
+  }
+
+  try {
+    const longLived = await exchangeForLongLivedToken({
+      accessToken: original.accessToken,
+      appId: input.appId,
+      appSecret: input.appSecret,
+      ...(input.version !== undefined ? { version: input.version } : {}),
+      ...(input.baseUrl !== undefined ? { baseUrl: input.baseUrl } : {}),
+      ...(input.fetchImpl !== undefined ? { fetchImpl: input.fetchImpl } : {}),
+      now,
+    })
+    return {
+      accessToken: longLived.accessToken,
+      expiresIn: longLived.expiresIn,
+      expiresAt: longLived.expiresAt,
+      usedOriginalToken: false,
+      longLivedExchangeFailed: false,
+    }
+  } catch {
+    return {
+      accessToken: original.accessToken,
+      expiresIn: original.expiresIn,
+      expiresAt: originalExpiresAt,
+      usedOriginalToken: true,
+      longLivedExchangeFailed: true,
+    }
+  }
+}
+
+export type MetaInstagramSource = 'unified_login' | 'instagram_accounts'
+
 export interface MetaInstagramData {
   id: string
   username: string
   name: string
   accessToken: string
+  /** Origem do item: `unified_login` = `/me/assigned_instagram_accounts`. */
+  source?: MetaInstagramSource | undefined
 }
 
 export interface MetaPageData {
@@ -295,7 +374,10 @@ export interface MetaPageData {
   instagram: MetaInstagramData | null
 }
 
-function parseInstagram(raw: unknown): MetaInstagramData | null {
+function parseInstagram(
+  raw: unknown,
+  options: { tokenOverride?: string; source?: MetaInstagramSource } = {},
+): MetaInstagramData | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const record = raw as Record<string, unknown>
   const id = text(record['id'])
@@ -304,7 +386,8 @@ function parseInstagram(raw: unknown): MetaInstagramData | null {
     id,
     username: text(record['username']),
     name: text(record['name']),
-    accessToken: text(record['access_token']),
+    accessToken: options.tokenOverride ?? text(record['access_token']),
+    ...(options.source ? { source: options.source } : {}),
   }
 }
 
@@ -395,9 +478,105 @@ export async function fetchMetaPages(userToken: string, options: MetaAssetsOptio
 }
 
 /**
- * Fallback tolerante para contas Instagram obtidas via Unified Login /
- * Instagram API (`/me/instagram_accounts`). Qualquer erro (rede, 400, 404,
- * endpoint inexistente) é ignorado e retorna lista vazia.
+ * Fonte PRINCIPAL de contas Instagram no Instagram API with Unified Login:
+ * `GET /me/assigned_instagram_accounts?fields=id,username,name&limit=100`
+ * paginado (allowlist de host igual a `fetchMetaPages`). O `/me` representa o
+ * system user; o token retornado para todas as contas é o próprio token do
+ * system user (o mesmo cobre várias contas IG compartilhadas).
+ *
+ * Erros viram `MetaOAuthError` com passo `list_assigned_instagram` (sem token
+ * em mensagem/log); paginação fora do host confiável é ignorada.
+ */
+export async function fetchAssignedInstagramAccounts(
+  userToken: string,
+  options: MetaAssetsOptions = {},
+): Promise<MetaInstagramData[]> {
+  const version = options.version ?? env.META_GRAPH_VERSION
+  const baseUrl = options.baseUrl ?? env.META_GRAPH_BASE_URL
+  const fetchImpl = options.fetchImpl ?? fetch
+  const maxPages = options.maxPages ?? 5
+
+  const first = new URL(graphUrl(baseUrl, version, '/me/assigned_instagram_accounts'))
+  first.searchParams.set('fields', 'id,username,name')
+  first.searchParams.set('limit', '100')
+  first.searchParams.set('access_token', userToken)
+
+  const accounts: MetaInstagramData[] = []
+  let nextUrl: string | null = first.toString()
+  let fetched = 0
+
+  while (nextUrl && fetched < maxPages) {
+    let response: Response
+    try {
+      response = await fetchImpl(nextUrl, { signal: AbortSignal.timeout(15_000) })
+    } catch {
+      throw new MetaOAuthError(
+        'Não foi possível falar com a Meta agora. Tente novamente em instantes.',
+        'list_assigned_instagram',
+      )
+    }
+
+    const data = await readJson(response)
+    fetched += 1
+    if (!response.ok) {
+      throw new MetaOAuthError(
+        'Não foi possível listar as contas Instagram autorizadas. Verifique as permissões concedidas e tente novamente.',
+        'list_assigned_instagram',
+        response.status,
+        metaErrorCode(data),
+      )
+    }
+
+    const entries = Array.isArray(data['data']) ? data['data'] : []
+    for (const entry of entries) {
+      const account = parseInstagram(entry, {
+        tokenOverride: userToken,
+        source: 'unified_login',
+      })
+      if (account) accounts.push(account)
+    }
+
+    const paging = data['paging']
+    const next =
+      paging && typeof paging === 'object' && !Array.isArray(paging)
+        ? (paging as Record<string, unknown>)['next']
+        : undefined
+    nextUrl = typeof next === 'string' && isTrustedPagingUrl(next, baseUrl) ? next : null
+  }
+
+  return accounts
+}
+
+/**
+ * Opcional (Unified Login): descobre o `client_business_id` do system user via
+ * `GET /me?fields=client_business_id`. Tolerante: qualquer falha retorna null.
+ */
+export async function fetchClientBusinessId(
+  userToken: string,
+  options: MetaAssetsOptions = {},
+): Promise<string | null> {
+  const version = options.version ?? env.META_GRAPH_VERSION
+  const baseUrl = options.baseUrl ?? env.META_GRAPH_BASE_URL
+  const fetchImpl = options.fetchImpl ?? fetch
+  try {
+    const url = new URL(graphUrl(baseUrl, version, '/me'))
+    url.searchParams.set('fields', 'client_business_id')
+    url.searchParams.set('access_token', userToken)
+    const response = await fetchImpl(url.toString(), { signal: AbortSignal.timeout(10_000) })
+    if (!response.ok) return null
+    const data = await readJson(response)
+    const raw = data['client_business_id']
+    if (typeof raw === 'string') return raw.trim() || null
+    if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw)
+    return null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Fallback legado e tolerante (`/me/instagram_accounts`). Qualquer erro
+ * (rede, 400, 404, endpoint inexistente) é ignorado e retorna lista vazia.
  */
 export async function fetchInstagramAccounts(
   userToken: string,
@@ -449,6 +628,8 @@ export interface NormalizeCandidatesInput {
   pages: MetaPageData[]
   instagramAccounts?: MetaInstagramData[]
   tokenExpiresAt?: Date | null
+  /** `client_business_id` opcional do system user (Unified Login). */
+  clientBusinessId?: string | null
 }
 
 /**
@@ -511,12 +692,33 @@ export function normalizeMetaCandidates(input: NormalizeCandidatesInput): MetaOA
     }
   }
 
+  const clientBusinessId = input.clientBusinessId?.trim() || null
   for (const instagram of input.instagramAccounts ?? []) {
     const key = `INSTAGRAM:${instagram.id}`
     // Conta já vinculada a uma Página tem prioridade (token da Página + pageId).
     if (seen.has(key) || !instagram.accessToken) continue
     const username = cleanUsername(instagram.username || instagram.name || instagram.id)
     const name = (instagram.name || username || instagram.id).trim()
+    if (instagram.source === 'unified_login') {
+      add({
+        key,
+        platform: 'INSTAGRAM',
+        externalId: instagram.id,
+        username,
+        name,
+        pageId: null,
+        pageName: null,
+        accessToken: instagram.accessToken,
+        tokenExpiresAt,
+        metadata: {
+          source: 'unified_login',
+          oauth: true,
+          instagramBusinessId: instagram.id,
+          ...(clientBusinessId ? { clientBusinessId } : {}),
+        },
+      })
+      continue
+    }
     add({
       key,
       platform: 'INSTAGRAM',
@@ -540,16 +742,45 @@ export function normalizeMetaCandidates(input: NormalizeCandidatesInput): MetaOA
   return candidates
 }
 
-/** Descobre Páginas + Instagram Professional do usuário que autorizou o app. */
+/**
+ * Descobre Páginas + contas Instagram do usuário autorizado.
+ *
+ * Unified Login: `/me/assigned_instagram_accounts` é a fonte principal (o
+ * system user pode não ter permissões de Página e `/me/accounts` vir vazio).
+ * Mantém `/me/accounts` (Páginas + IG vinculado) quando disponível e usa o
+ * legado `/me/instagram_accounts` como fallback tolerante apenas quando o
+ * endpoint novo não retorna contas. Se `/me/accounts` falhar mas o endpoint
+ * novo trouxer contas, o fluxo continua (não quebra o Unified Login).
+ */
 export async function discoverMetaAssets(
   userToken: string,
   options: MetaAssetsOptions & { tokenExpiresAt?: Date | null } = {},
 ): Promise<MetaOAuthCandidate[]> {
-  const [pages, instagramAccounts] = await Promise.all([
+  const [pagesSettled, assignedSettled] = await Promise.allSettled([
     fetchMetaPages(userToken, options),
-    fetchInstagramAccounts(userToken, options),
+    fetchAssignedInstagramAccounts(userToken, options),
   ])
+  const pagesError = pagesSettled.status === 'rejected' ? pagesSettled.reason : null
+  const pages = pagesSettled.status === 'fulfilled' ? pagesSettled.value : []
+  const assignedAccounts = assignedSettled.status === 'fulfilled' ? assignedSettled.value : []
+
+  let legacyAccounts: MetaInstagramData[] = []
+  if (assignedAccounts.length === 0) {
+    legacyAccounts = await fetchInstagramAccounts(userToken, options)
+  }
+  const instagramAccounts = assignedAccounts.length > 0 ? assignedAccounts : legacyAccounts
+
+  // Sem contas Instagram utilizáveis, erro em /me/accounts é propagado
+  // (comportamento anterior). Com contas via Unified Login, segue o fluxo.
+  if (pagesError && instagramAccounts.length === 0) throw pagesError
+
+  let clientBusinessId: string | null = null
+  if (assignedAccounts.length > 0) {
+    clientBusinessId = await fetchClientBusinessId(userToken, options)
+  }
+
   const normalized: NormalizeCandidatesInput = { pages, instagramAccounts }
+  if (clientBusinessId) normalized.clientBusinessId = clientBusinessId
   if (options.tokenExpiresAt !== undefined) normalized.tokenExpiresAt = options.tokenExpiresAt
   return normalizeMetaCandidates(normalized)
 }
