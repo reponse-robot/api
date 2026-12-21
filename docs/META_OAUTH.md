@@ -21,6 +21,14 @@ disponível como opção secundária **“Conexão manual (avançado)”**.
   `/me/accounts` (Páginas + IG vinculado) e `/me/instagram_accounts` como fallback.
 - Contas criadas no mesmo formato do modo manual (`tb_socialAccounts`), então `health-check`,
   webhook `/api/v1/social-accounts/webhooks/meta` e o worker da fila funcionam sem alteração.
+- **Inscrição automática em webhooks (Unified Login):** ao criar/reconectar uma conta
+  `INSTAGRAM` (OAuth `complete` ou criação manual), o servidor chama best-effort
+  `POST /<versão>/{ig-user-id}/subscribed_apps` com `subscribed_fields=comments,messages` e o
+  token no corpo (`application/x-www-form-urlencoded`, timeout 8s). Sucesso grava
+  `metadata.webhookSubscribedAt` (ISO) e remove `metadata.webhookSubscriptionError`; falha grava
+  `metadata.webhookSubscriptionError` sanitizado **sem** desfazer a conexão. Há também o botão
+  **Reinscrever webhook** em `/contas` e o endpoint autenticado
+  `POST /api/v1/social-accounts/:accountId/subscribe-webhook`.
 
 > **Importante:** sem `META_APP_ID` + `META_APP_SECRET` (e um redirect URI válido) o OAuth fica
 > **indisponível**: `POST /social-accounts/oauth/start` responde `503 META_OAUTH_NOT_CONFIGURED`,
@@ -168,6 +176,9 @@ Front (/contas)                  API Comentou                          Meta
    │                               │ lock por usuário (tb_userLocks) + revalida conflito/limite
    │                               │ cria/reconecta tb_socialAccounts (token cifrado)
    │                               │ rollback + restaura sessão em qualquer falha (409/500)
+   │                               │ libera lock; p/ cada INSTAGRAM: POST /{ig-id}/subscribed_apps
+   │                               │   (best-effort, comments,messages) → metadata
+   │                               │   webhookSubscribedAt ou webhookSubscriptionError
    │◀─ { connected, updated } (contas públicas, sem tokens)
    │ invalida ['social-accounts'], ['dashboard'], ['plan'] e limpa a query
 ```
@@ -251,6 +262,37 @@ de contas Instagram é:
 - Erros da Graph API viram `MetaOAuthError { message amigável, step, httpStatus, metaCode }` —
   a mensagem **nunca** contém URL, `client_secret`, `code` ou token.
 
+### 4.2 Inscrição em webhooks da conta Instagram (`subscribed_apps`)
+
+Depois de gravar (criar/reconectar) contas `INSTAGRAM` — no `complete` OAuth e na criação manual
+(`POST /social-accounts`) — o servidor chama **best-effort**:
+
+```
+POST https://graph.facebook.com/<META_GRAPH_VERSION>/{ig-user-id}/subscribed_apps
+Content-Type: application/x-www-form-urlencoded
+
+subscribed_fields=comments,messages&access_token=<token da conta>
+```
+
+- `subscribeInstagramWebhooks({ accountId, accessToken, fields?, fetchImpl?, baseUrl?, version? })`
+  em `providers/metaOAuth.ts`: token SOMENTE no corpo (nunca na URL/log/erro), campos default
+  `comments,messages`, timeout de 8s; falha/`success !== true` vira `MetaOAuthError` com passo
+  `subscribe_webhooks` e mensagem sanitizada.
+- `socialAccountWebhookService.ts` (`subscribeInstagramWebhooksBestEffort`) faz o merge da
+  metadata: sucesso grava `webhookSubscribedAt` (ISO) e remove `webhookSubscriptionError`; falha
+  mantém os outros campos e grava `webhookSubscriptionError` (mensagem sanitizada). Em nenhum
+  caso a falha desfaz a conta ou a conexão OAuth; outros campos de `metadata` são preservados
+  (`$set` apenas de `metadata`).
+- No `complete`, o lock por usuário é liberado antes da inscrição (não bloqueia outras operações
+  de conta); as contas `INSTAGRAM` são inscritas em paralelo (pior caso ~8s de timeout).
+- Endpoint manual de reinscrição: `POST /api/v1/social-accounts/:accountId/subscribe-webhook`
+  (autenticado + `socialAccounts`): exige dono, `platform='INSTAGRAM'` e token descriptografável
+  válido; chama a mesma rotina, atualiza `metadata` e responde `{ account, ok: true, detail }`.
+  Erros: `400 WEBHOOK_SUBSCRIPTION_UNSUPPORTED` (não-Instagram), `422 INSTAGRAM_TOKEN_INVALID`
+  (token ausente/ilegível), `502 WEBHOOK_SUBSCRIPTION_FAILED` (Meta recusou/indisponível, com
+  `account` e metadata de erro persistida). No front (`/contas`), o card da conta Instagram tem
+  o botão **Reinscrever webhook** (ícone `Webhook`).
+
 ## 5. Modelo de dados — `tb_oauthSessions`
 
 | Campo | Tipo | Observação |
@@ -304,6 +346,7 @@ Todas em `/api/v1/social-accounts/oauth` (detalhes no [`API_REFERENCE.md`](API_R
 | GET | `/oauth/session/:sessionId` | autenticado (dono) + rate limit 60/min (IP e usuário) | `{ id, provider, expiresAt, candidates, limit, currentCount, availableSlots }`; candidatos sem tokens |
 | POST | `/oauth/session/:sessionId/complete` | autenticado (dono) + rate limit 60/min (IP e usuário) | body `{ keys: string[] }` (chaves `PLATFORM:externalId`); lock por usuário, validação/planejamento completos, rollback em falha; retorna `{ connected, updated }` |
 | DELETE | `/oauth/session/:sessionId` | autenticado (dono) | cancela a sessão `{ id, canceled: true }` |
+| POST | `/social-accounts/:accountId/subscribe-webhook` | autenticado (dono) + `socialAccounts` | reinscreve conta `INSTAGRAM` em `subscribed_apps` (`comments,messages`); atualiza metadata e retorna `{ account, ok, detail? }`; `400`/`422`/`502` sanitizados |
 
 Candidato público (`GET session`):
 
@@ -441,21 +484,22 @@ Candidato público (`GET session`):
 | `src/helpers/oauthCookie.ts` | cookie HttpOnly do nonce (`serializeOAuthNonceCookie`, `clearOAuthNonceCookie`, `readCookie`, `oauthNonceMatches`) |
 | `src/config/cors.ts` / `src/server.ts` | CORS com `credentials: true` e callback de origem existente |
 | `src/middleware/rateLimit.middleware.ts` | rate limit em memória com opção `userScoped` (IP e usuário) |
-| `src/providers/metaOAuth.ts` | URL do diálogo, status/validação de redirect HTTPS, troca de code/token utilizável (System User token ou `fb_exchange` opcional), `/me/assigned_instagram_accounts`, `/me/accounts`, `/me/instagram_accounts`, `client_business_id`, normalização |
+| `src/providers/metaOAuth.ts` | URL do diálogo, status/validação de redirect HTTPS, troca de code/token utilizável (System User token ou `fb_exchange` opcional), `/me/assigned_instagram_accounts`, `/me/accounts`, `/me/instagram_accounts`, `client_business_id`, `subscribeInstagramWebhooks` (`/{ig-id}/subscribed_apps`), normalização |
+| `src/modules/socialAccounts/socialAccountWebhookService.ts` | `subscribeInstagramWebhooksBestEffort`: chamada best-effort + merge de metadata (`webhookSubscribedAt` / `webhookSubscriptionError`) sem lançar |
 | `src/domains/schemas/tb_oauthSessions.ts` | sessão temporária com tokens criptografados e índice TTL |
 | `src/domains/schemas/tb_userLocks.ts` | lock atômico por usuário (`_id = userId`, `token`, `expiresAt` TTL) |
-| `src/modules/socialAccounts/socialAccountOAuthController.ts` | status, start (state+cookie), callback (state+cookie), session, complete (lock/planejamento/rollback), cancel |
+| `src/modules/socialAccounts/socialAccountOAuthController.ts` | status, start (state+cookie), callback (state+cookie), session, complete (lock/planejamento/rollback + inscrição best-effort em webhooks das contas IG), cancel |
 | `src/modules/socialAccounts/socialAccountService.ts` | projeção pública, limite (`checkAccountQuota`), planejamento puro (`planOAuthSelection`), snapshot/rollback |
 | `src/modules/socialAccounts/userLockService.ts` | aquisição/liberação do lock por usuário (`acquireUserLock`) |
 | `src/modules/socialAccounts/socialAccountRouter.ts` | callback público + rotas autenticadas com rate limits |
-| `src/modules/socialAccounts/socialAccountController.ts` | criação manual sob o lock por usuário |
+| `src/modules/socialAccounts/socialAccountController.ts` | criação manual sob o lock por usuário (+ inscrição best-effort em webhooks de conta IG), `subscribeWebhook` |
 | `tests/oauth.test.ts` | testes de state/nonce/cookie, allowlist, redirect HTTPS, URL, normalização, trocas de token (fetch fake), Unified Login (`assigned_instagram_accounts` paginado + `client_business_id` + dedupe com Página + System User token sem `fb_exchange` e fallback quando exchange falha), paginação, plano e snapshot de rollback |
 | `FRONT/src/pages/Accounts.tsx` | botão principal (também no limite, para reconexão), modal de seleção, toasts, retorno `?oauth=` e tratamento de erro |
 | `FRONT/src/lib/api.ts` / `FRONT/src/types.ts` | `credentials: 'include'`, `oauthStatus`, `oauthStart`, `oauthSession`, `oauthComplete`, `oauthCancel` e tipos |
 
 ## 10. Testes e limitações
 
-- Coberto por testes unitários (`npm test` em `API/`, 49 testes no total; ver `tests/oauth.test.ts`):
+- Coberto por testes unitários (`npm test` em `API/`, 51 testes no total; ver `tests/oauth.test.ts`):
   `oauthState` (válido, adulterado, expirado, segredo errado, formato inválido),
   `createOAuthState` (nonce/TTL), cookie de nonce, allowlist de motivos,
   `isValidOAuthRedirectUri`/`getMetaOAuthStatus`, `buildOAuthUrl` (`config_id` vs `scope`),
@@ -465,7 +509,10 @@ Candidato público (`GET session`):
   confiável + allowlist de host + erro sanitizado), `discoverMetaAssets` (assigned como fonte
   principal, `client_business_id`, dedupe com IG vinculado à Página, `/me/accounts` falhando sem
   quebrar o Unified Login, fallback legado tolerante), paginação, `planOAuthSelection`,
-  `toRestorableSnapshot` e `lockExpiresAt` — os de rede usam `fetch` injetado.
+  `toRestorableSnapshot`, `lockExpiresAt` e `subscribeInstagramWebhooks` (POST form-urlencoded
+  com `subscribed_fields`/`access_token` no corpo, token fora da URL, `fields` customizado,
+  `success:false`, erro da Meta sanitizado sem token e falha de rede) — os de rede usam `fetch`
+  injetado.
 - **Não testado contra a Meta real** nesta entrega: a autorização no diálogo, as permissões do
   app, `assigned_instagram_accounts`/`client_business_id` reais e a revogação/expiração de
   tokens dependem do app Meta configurado e aprovado. O cookie em navegador real entre domínios
@@ -495,4 +542,5 @@ Candidato público (`GET session`):
 | `500` genérico no complete | Erro inesperado durante a gravação: a API faz rollback (sem criação parcial), restaura a sessão e loga só nome/código do erro. O front fecha o fluxo por segurança; iniciar a conexão novamente |
 | `410 OAUTH_SESSION_EXPIRED` / `404 OAUTH_SESSION_NOT_FOUND` | Sessão passou de `META_OAUTH_SESSION_TTL_MS`, já foi concluída/cancelada ou é de outro usuário. Inicie novamente |
 | `429 RATE_LIMITED` | Muitas requisições de OAuth em pouco tempo (start 20/min; callback/session/complete 60/min por IP e usuário). Aguardar o `Retry-After` |
-| Conta conecta mas health-check/webhook não funcionam | Confirme que o webhook está assinado nos campos certos e que o app tem as permissões aprovadas; tokens de Página só funcionam para a Página/IG vinculado autorizado |
+| Conta conecta mas health-check/webhook não funcionam | Confirme que o webhook está assinado nos campos certos e que o app tem as permissões aprovadas; tokens de Página só funcionam para a Página/IG vinculado autorizado. Para conta `INSTAGRAM` (Unified Login), use **Reinscrever webhook** no card ou `POST /social-accounts/:accountId/subscribe-webhook` e confira `metadata.webhookSubscriptionError`/`metadata.webhookSubscribedAt` |
+| `metadata.webhookSubscriptionError` preenchido após conectar | A Meta recusou `POST /{ig-user-id}/subscribed_apps` (permissão/token/instabilidade). A conta continua conectada; corrija permissões/token e clique em **Reinscrever webhook** (o sucesso limpa o erro e grava `webhookSubscribedAt`) |

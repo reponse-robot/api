@@ -5,11 +5,12 @@ import tb_socialAccounts, {
 } from '../../domains/schemas/tb_socialAccounts.ts'
 import tb_automationRules from '../../domains/schemas/tb_automationRules.ts'
 import { authUserId, optStr, sendData, sendError, str } from '../../helpers/http.ts'
-import { encryptToken } from '../../helpers/crypto.ts'
+import { decryptToken, encryptToken } from '../../helpers/crypto.ts'
 import { getPlanAccess } from '../plans/planAccessService.ts'
 import { checkAccountHealth, type MetaAccountToken } from '../../providers/metaGraph.ts'
 import { checkAccountQuota, toPublicAccount } from './socialAccountService.ts'
 import { acquireUserLock } from './userLockService.ts'
+import { subscribeInstagramWebhooksBestEffort } from './socialAccountWebhookService.ts'
 
 const PLATFORMS: SocialPlatform[] = ['INSTAGRAM', 'FACEBOOK', 'TIKTOK']
 
@@ -75,6 +76,7 @@ export default class SocialAccountController {
       })
     }
 
+    let createdAccount: ISocialAccount | null = null
     try {
       const quota = await checkAccountQuota({
         userId,
@@ -117,11 +119,35 @@ export default class SocialAccountController {
         isActive: true,
         healthStatus: 'connected',
       })
-
-      return sendData(res, toPublicAccount(created.toObject() as unknown as ISocialAccount), 201)
+      createdAccount = created.toObject() as unknown as ISocialAccount
     } finally {
       await lock.release()
     }
+
+    if (!createdAccount) return sendError(res, 500, 'Não foi possível criar a conta social.')
+
+    // Best-effort (Unified Login): conta INSTAGRAM criada manualmente também é
+    // inscrita nos webhooks; falha só grava metadata sanitizada, não desfaz a conta.
+    if (createdAccount.platform === 'INSTAGRAM') {
+      const outcome = await subscribeInstagramWebhooksBestEffort({
+        externalId: createdAccount.externalId,
+        accessToken,
+        metadata: createdAccount.metadata ?? {},
+      })
+      createdAccount = { ...createdAccount, metadata: outcome.metadata } as ISocialAccount
+      try {
+        await tb_socialAccounts.updateOne(
+          { id: createdAccount.id, userId },
+          { $set: { metadata: outcome.metadata } },
+        )
+      } catch (error) {
+        console.error('[social-accounts] falha ao salvar metadata de inscrição em webhooks:', {
+          name: error instanceof Error ? error.name : 'UnknownError',
+        })
+      }
+    }
+
+    return sendData(res, toPublicAccount(createdAccount), 201)
   }
 
   static async update(req: Request, res: Response): Promise<Response> {
@@ -211,6 +237,71 @@ export default class SocialAccountController {
       account: toPublicAccount(updated as unknown as ISocialAccount),
       ok: health.ok,
       detail: health.detail,
+    })
+  }
+
+  /** Reinscreve uma conta INSTAGRAM nos webhooks da Meta (`subscribed_apps`). */
+  static async subscribeWebhook(req: Request, res: Response): Promise<Response> {
+    const userId = authUserId(req)
+    if (!userId) return sendError(res, 401, 'Sessão inválida.')
+    const accountId = str(req.params['accountId'])
+
+    const found = await tb_socialAccounts.findOne({ id: accountId, userId }).lean()
+    if (!found) return sendError(res, 404, 'Conta social não encontrada.')
+    if (found.platform !== 'INSTAGRAM') {
+      return sendError(
+        res,
+        400,
+        'A inscrição em webhooks está disponível apenas para contas do Instagram.',
+        { code: 'WEBHOOK_SUBSCRIPTION_UNSUPPORTED' },
+      )
+    }
+
+    let accessToken = ''
+    try {
+      accessToken = decryptToken(found.accessTokenEnc)
+    } catch {
+      accessToken = ''
+    }
+    if (!accessToken) {
+      return sendError(
+        res,
+        422,
+        'Token da conta inválido ou indisponível. Reconecte a conta para reinscrever o webhook.',
+        { code: 'INSTAGRAM_TOKEN_INVALID' },
+      )
+    }
+
+    const outcome = await subscribeInstagramWebhooksBestEffort({
+      externalId: found.externalId,
+      accessToken,
+      metadata: found.metadata ?? {},
+    })
+
+    let updated = await tb_socialAccounts
+      .findOneAndUpdate(
+        { id: accountId, userId },
+        { $set: { metadata: outcome.metadata } },
+        { new: true },
+      )
+      .lean()
+    if (!updated) {
+      updated = { ...found, metadata: outcome.metadata } as unknown as typeof found
+    }
+    const account = toPublicAccount(updated as unknown as ISocialAccount)
+
+    if (!outcome.ok) {
+      return sendError(res, 502, outcome.detail, {
+        code: 'WEBHOOK_SUBSCRIPTION_FAILED',
+        account,
+        ok: false,
+      })
+    }
+
+    return sendData(res, {
+      account,
+      ok: true,
+      detail: outcome.detail,
     })
   }
 

@@ -43,6 +43,7 @@ router.get('/', asyncHandler(SocialAccountController.list))
 router.post('/', asyncHandler(SocialAccountController.create))
 router.put('/:accountId', asyncHandler(SocialAccountController.update))
 router.post('/:accountId/health-check', asyncHandler(SocialAccountController.healthCheck))
+router.post('/:accountId/subscribe-webhook', asyncHandler(SocialAccountController.subscribeWebhook))
 router.delete('/:accountId', asyncHandler(SocialAccountController.remove))
 
 export default router

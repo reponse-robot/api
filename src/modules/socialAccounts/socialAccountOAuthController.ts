@@ -29,6 +29,7 @@ import {
   getMetaOAuthStatus,
 } from '../../providers/metaOAuth.ts'
 import { getPlanAccess } from '../plans/planAccessService.ts'
+import { subscribeInstagramWebhooksBestEffort } from './socialAccountWebhookService.ts'
 import {
   checkAccountQuota,
   createOAuthAccount,
@@ -578,6 +579,62 @@ export default class SocialAccountOAuthController {
               : '',
         })
         throw error
+      }
+
+      // Best-effort (Unified Login): inscreve contas INSTAGRAM recém-criadas/
+      // reconectadas nos webhooks da Meta. Libera o lock antes (não bloqueia
+      // outras operações de conta) e falha nunca desfaz a conexão.
+      if (lock) {
+        await lock.release()
+        lock = null
+      }
+      const subscriptionTargets = planned
+        .filter((operation) => operation.input.platform === 'INSTAGRAM')
+        .map((operation) => {
+          const accountId = operation.kind === 'update' ? operation.existing.id : operation.newId
+          const account =
+            connected.find((item) => item.id === accountId) ??
+            updated.find((item) => item.id === accountId) ??
+            null
+          return account
+            ? {
+                account,
+                externalId: operation.input.externalId,
+                accessToken: operation.input.accessToken,
+              }
+            : null
+        })
+        .filter(
+          (
+            item,
+          ): item is {
+            account: PublicSocialAccount
+            externalId: string
+            accessToken: string
+          } => item !== null,
+        )
+
+      if (subscriptionTargets.length > 0) {
+        await Promise.all(
+          subscriptionTargets.map(async (target) => {
+            const outcome = await subscribeInstagramWebhooksBestEffort({
+              externalId: target.externalId,
+              accessToken: target.accessToken,
+              metadata: target.account.metadata,
+            })
+            target.account.metadata = outcome.metadata
+            try {
+              await tb_socialAccounts.updateOne(
+                { id: target.account.id, userId },
+                { $set: { metadata: outcome.metadata } },
+              )
+            } catch (error) {
+              console.error('[oauth] falha ao salvar metadata de inscrição em webhooks:', {
+                name: error instanceof Error ? error.name : 'UnknownError',
+              })
+            }
+          }),
+        )
       }
 
       return sendData(res, { connected, updated })

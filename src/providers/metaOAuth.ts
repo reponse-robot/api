@@ -784,3 +784,85 @@ export async function discoverMetaAssets(
   if (options.tokenExpiresAt !== undefined) normalized.tokenExpiresAt = options.tokenExpiresAt
   return normalizeMetaCandidates(normalized)
 }
+
+export interface SubscribeInstagramWebhooksInput {
+  /** ID do usuário Instagram Business (`ig-user-id`). */
+  accountId: string
+  accessToken: string
+  /** Campos assinados; default `comments,messages`. */
+  fields?: string
+  fetchImpl?: MetaOAuthFetch
+  baseUrl?: string
+  version?: string
+}
+
+export interface SubscribeInstagramWebhooksResult {
+  ok: true
+  subscribedFields: string
+}
+
+/**
+ * Inscreve a conta Instagram nos webhooks do app:
+ * `POST /<versão>/<ig-user-id>/subscribed_apps` com
+ * `subscribed_fields` (default `comments,messages`) e `access_token` no corpo
+ * `application/x-www-form-urlencoded`.
+ *
+ * Segurança: o token vai SOMENTE no corpo (nunca na URL, mensagem de erro ou
+ * log). Timeout curto de 8s; erros viram `MetaOAuthError` com passo
+ * `subscribe_webhooks` e mensagem amigável sanitizada.
+ */
+export async function subscribeInstagramWebhooks(
+  input: SubscribeInstagramWebhooksInput,
+): Promise<SubscribeInstagramWebhooksResult> {
+  const accountId = input.accountId.trim()
+  const accessToken = input.accessToken.trim()
+  const version = input.version ?? env.META_GRAPH_VERSION
+  const baseUrl = input.baseUrl ?? env.META_GRAPH_BASE_URL
+  const fetchImpl = input.fetchImpl ?? fetch
+
+  if (!accountId || !accessToken) {
+    throw new MetaOAuthError(
+      'Não foi possível inscrever a conta nos webhooks da Meta: dados da conta incompletos.',
+      'subscribe_webhooks',
+    )
+  }
+
+  const fields =
+    (input.fields ?? 'comments,messages')
+      .split(',')
+      .map((field) => field.trim())
+      .filter(Boolean)
+      .join(',') || 'comments,messages'
+
+  const url = graphUrl(baseUrl, version, `/${encodeURIComponent(accountId)}/subscribed_apps`)
+  const body = new URLSearchParams()
+  body.set('subscribed_fields', fields)
+  body.set('access_token', accessToken)
+
+  let response: Response
+  try {
+    response = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+      signal: AbortSignal.timeout(8_000),
+    })
+  } catch {
+    throw new MetaOAuthError(
+      'Não foi possível falar com a Meta agora para inscrever a conta nos webhooks. Tente novamente em instantes.',
+      'subscribe_webhooks',
+    )
+  }
+
+  const data = await readJson(response)
+  if (!response.ok || data['success'] !== true) {
+    throw new MetaOAuthError(
+      'Não foi possível inscrever a conta nos webhooks da Meta. Verifique as permissões da conta e tente novamente.',
+      'subscribe_webhooks',
+      response.ok ? null : response.status,
+      metaErrorCode(data),
+    )
+  }
+
+  return { ok: true, subscribedFields: fields }
+}

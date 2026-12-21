@@ -880,3 +880,98 @@ test('lockExpiresAt calcula prazo do lock com mínimo de 1ms', async () => {
   assert.equal(lockExpiresAt(1_000, 0).getTime(), 1_001)
   assert.equal(lockExpiresAt(1_000, -50).getTime(), 1_001)
 })
+
+test('subscribeInstagramWebhooks envia POST form-urlencoded com fields e token no corpo (sem token na URL)', async () => {
+  const { subscribeInstagramWebhooks } = await import('../src/providers/metaOAuth.ts')
+  const calls: Array<{ url: URL; init: RequestInit | undefined }> = []
+  const result = await subscribeInstagramWebhooks({
+    accountId: 'ig-user-1',
+    accessToken: 'token-secreto-system-user',
+    version: 'v21.0',
+    baseUrl: 'https://graph.facebook.com',
+    fetchImpl: async (input, init) => {
+      calls.push({ url: new URL(input), init })
+      return jsonResponse({ success: true })
+    },
+  })
+  assert.deepEqual(result, { ok: true, subscribedFields: 'comments,messages' })
+  assert.equal(calls.length, 1)
+  const call = calls[0]
+  assert.ok(call)
+  assert.equal(call.url.pathname, '/v21.0/ig-user-1/subscribed_apps')
+  assert.equal(call.url.search, '')
+  assert.equal(call.init?.method, 'POST')
+  const headers = call.init?.headers as Record<string, string>
+  assert.equal(headers['Content-Type'], 'application/x-www-form-urlencoded')
+  const body = new URLSearchParams(String(call.init?.body ?? ''))
+  assert.equal(body.get('subscribed_fields'), 'comments,messages')
+  assert.equal(body.get('access_token'), 'token-secreto-system-user')
+
+  // fields customizado é respeitado e normalizado.
+  let customBody = ''
+  const custom = await subscribeInstagramWebhooks({
+    accountId: 'ig/with space',
+    accessToken: 'tok',
+    fields: ' comments , , messages ',
+    version: 'v21.0',
+    baseUrl: 'https://graph.facebook.com',
+    fetchImpl: async (input, init) => {
+      assert.equal(new URL(input).pathname, '/v21.0/ig%2Fwith%20space/subscribed_apps')
+      customBody = String(init?.body ?? '')
+      return jsonResponse({ success: true })
+    },
+  })
+  assert.equal(custom.subscribedFields, 'comments,messages')
+  assert.equal(new URLSearchParams(customBody).get('subscribed_fields'), 'comments,messages')
+})
+
+test('subscribeInstagramWebhooks sanitiza erros da Meta/rede sem vazar token', async () => {
+  const { MetaOAuthError, subscribeInstagramWebhooks } = await import('../src/providers/metaOAuth.ts')
+  await assert.rejects(
+    () =>
+      subscribeInstagramWebhooks({
+        accountId: 'ig-1',
+        accessToken: 'token-ultra-secreto',
+        version: 'v21.0',
+        baseUrl: 'https://graph.facebook.com',
+        fetchImpl: fakeFetch(() =>
+          jsonResponse(
+            { error: { message: 'Invalid OAuth access token token-ultra-secreto', code: 190 } },
+            400,
+          ),
+        ),
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof MetaOAuthError)
+      assert.equal(error.step, 'subscribe_webhooks')
+      assert.equal(error.httpStatus, 400)
+      assert.equal(error.metaCode, 190)
+      assert.ok(!error.message.includes('token-ultra-secreto'))
+      return true
+    },
+  )
+
+  // 200 com success:false também é tratado como erro.
+  await assert.rejects(
+    () =>
+      subscribeInstagramWebhooks({
+        accountId: 'ig-1',
+        accessToken: 'tok',
+        fetchImpl: fakeFetch(() => jsonResponse({ success: false })),
+      }),
+    (error: unknown) => error instanceof MetaOAuthError && error.step === 'subscribe_webhooks',
+  )
+
+  // Falha de rede/timeout vira MetaOAuthError sanitizado.
+  await assert.rejects(
+    () =>
+      subscribeInstagramWebhooks({
+        accountId: 'ig-1',
+        accessToken: 'tok',
+        fetchImpl: async () => {
+          throw new Error('network down')
+        },
+      }),
+    (error: unknown) => error instanceof MetaOAuthError && error.step === 'subscribe_webhooks',
+  )
+})
