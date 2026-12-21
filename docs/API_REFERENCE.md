@@ -1,4 +1,4 @@
-# Referência da API — Comentou
+# Referência da API — DMGo
 
 Base: `/api/v1` (exceto health e redirect de links). Todas as respostas de sucesso seguem
 `{ "success": true, "data": … }`; erros seguem
@@ -10,7 +10,7 @@ Autenticação: header `Authorization: Bearer <jwt>`.
 
 | Método | Rota | Acesso | Retorno |
 | --- | --- | --- | --- |
-| GET | `/health` e `/api/v1/health` | público | `{ status: 'ok', service: 'Comentou API' }` |
+| GET | `/health` e `/api/v1/health` | público | `{ status: 'ok', service: 'DMGo API' }` |
 
 ## 2. Autenticação (`/auth`)
 
@@ -51,11 +51,11 @@ nunca sai na resposta. Contas em `ADMIN_EMAILS` já nascem `type=admin` no plano
 
 | Método | Rota | Descrição |
 | --- | --- | --- |
-| GET | `/users` | lista usuários com status, verificação, plano, tipo, criação |
-| POST | `/users` | cria usuário já verificado/ativo: `{ name, email, password?, sendCredentials?, type, plan, status? }`; `password` vazio gera senha forte aleatória; `sendCredentials: true` envia e-mail; retorna `generatedPassword?` e `credentialsEmail?` (`{ sent, delivered }`) |
-| PUT | `/users/:userId` | atualiza `name`, `email`, `password?`, `sendCredentials?`, `generatePassword?`, `type`, `plan`, `status`; com `sendCredentials: true` e senha vazia gera nova senha forte e envia por e-mail; retorna extras `generatedPassword?`/`credentialsEmail?` |
+| GET | `/users` | lista usuários com status, verificação, plano, tipo, criação, `manualAccess` (Gift) |
+| POST | `/users` | cria usuário já verificado/ativo: `{ name, email, password?, sendCredentials?, type, plan, gift?, status? }`; `gift` padrão `true` para plano pago (Gift/cortesia); `password` vazio gera senha forte aleatória; `sendCredentials: true` envia e-mail; retorna `generatedPassword?` e `credentialsEmail?` (`{ sent, delivered }`) |
+| PUT | `/users/:userId` | atualiza `name`, `email`, `password?`, `sendCredentials?`, `generatePassword?`, `type`, `plan`, `gift?` (Gift/cortesia; omitido preserva o Gift ao editar o mesmo plano), `status`; com `sendCredentials: true` e senha vazia gera nova senha forte e envia por e-mail; retorna extras `generatedPassword?`/`credentialsEmail?` |
 | PATCH | `/users/:userId/password` | body `{ newPassword?, password?, generate?, sendEmail?, sendCredentials? }`; redefine senha (manual ou gerada aleatoriamente) e, com `sendEmail`/`sendCredentials`, envia credenciais por e-mail; retorna `generatedPassword?`/`credentialsEmail?` |
-| PATCH | `/users/:userId/plan` | body `{ plan }`; aplica plano (`planSource=admin`; `manualAccess = plan !== 'free'`). `free` = "Sem plano (sem acesso)" — usado para revogar; os planos comerciais válidos são `criador`, `pro` e `agencia` |
+| PATCH | `/users/:userId/plan` | body `{ plan, gift? }`; aplica plano (`planSource=admin`). `gift=true` concede como Gift (cortesia, sem expiração); omitido preserva o Gift atual e converte em Gift ao dar plano pago a quem estava sem plano; `gift=false` remove o Gift. `free` = "Sem plano (sem acesso)" — usado para revogar; planos comerciais válidos: `criador`, `pro` e `agencia` |
 | PATCH | `/users/:userId/status` | body `{ status }` (`active`, `inactive`, `blocked`) |
 
 Regras: admin não remove o próprio tipo admin nem bloqueia a si mesmo; e-mail é único.
@@ -93,7 +93,7 @@ Páginas do Facebook e contas Instagram Professional. Passo a passo do app Meta,
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
 | GET | `/social-accounts/oauth/status` | autenticado | `{ enabled, hasConfigId, missing }` — informa se o OAuth está configurado, sem segredos. `enabled` exige `META_APP_ID`, `META_APP_SECRET`, redirect URI válido (HTTPS em produção; HTTP localhost só em dev) e `META_LOGIN_CONFIG_ID`/`META_OAUTH_SCOPES`. O front desabilita o botão principal quando `enabled=false` |
-| POST | `/social-accounts/oauth/start` | autenticado (rate limit 20/min por IP e por usuário) | gera `state` assinado (HMAC + expiração) e nonce de uso único, grava o cookie `comentou_oauth_nonce` (`HttpOnly; SameSite=Lax; Path=/api/v1/social-accounts/oauth; Max-Age=<TTL do state>`, `Secure` em produção, sem `Secure` em dev HTTP) e retorna `{ url }` do diálogo `https://www.facebook.com/<versão>/dialog/oauth` (`config_id` se `META_LOGIN_CONFIG_ID` existir; senão `scope`). Sem configuração (inclusive redirect ausente/inválido em produção) → `503 META_OAUTH_NOT_CONFIGURED`. O front chama com `credentials: 'include'`; a API responde CORS com `credentials: true` e origem do callback existente |
+| POST | `/social-accounts/oauth/start` | autenticado (rate limit 20/min por IP e por usuário) | gera `state` assinado (HMAC + expiração) e nonce de uso único, grava o cookie `dmgo_oauth_nonce` (`HttpOnly; SameSite=Lax; Path=/api/v1/social-accounts/oauth; Max-Age=<TTL do state>`, `Secure` em produção, sem `Secure` em dev HTTP) e retorna `{ url }` do diálogo `https://www.facebook.com/<versão>/dialog/oauth` (`config_id` se `META_LOGIN_CONFIG_ID` existir; senão `scope`). Sem configuração (inclusive redirect ausente/inválido em produção) → `503 META_OAUTH_NOT_CONFIGURED`. O front chama com `credentials: 'include'`; a API responde CORS com `credentials: true` e origem do callback existente |
 | GET | `/social-accounts/oauth/callback?code&state&error` | **público** (rate limit 60/min por IP) | a Meta redireciona o navegador para cá. Sempre apaga o cookie de nonce (`Max-Age=0`, sucesso ou erro). Exige `state` válido (HMAC + expiração) **e** cookie de nonce batendo em tempo constante com o nonce do state; sem cookie/divergente → `302 ?oauth=error&reason=invalid_state` sem trocar o `code`. Depois troca `code` por token utilizável no servidor (System User token sem expiração usa direto; `fb_exchange_token` é opcional e falha nele usa o token original), descobre contas via `/me/assigned_instagram_accounts` (Unified Login) + `/me/accounts` (Páginas + IG vinculado) e fallback tolerante `/me/instagram_accounts`, grava sessão temporária com tokens criptografados e responde `302` para `${APP_URL}/contas?oauth=<sessionId>` |
 | GET | `/social-accounts/oauth/session/:sessionId` | autenticado (dono) + rate limit 60/min (IP e usuário) | `{ id, provider, expiresAt, candidates, limit, currentCount, availableSlots }`; cada candidato: `{ id (chave PLATFORM:externalId), platform, externalId, username, name, pageId, metadata, alreadyConnected, existingAccountId, available }` — **sem tokens**. `404 OAUTH_SESSION_NOT_FOUND`; expirada → `410 OAUTH_SESSION_EXPIRED` |
 | POST | `/social-accounts/oauth/session/:sessionId/complete` | autenticado (dono) + rate limit 60/min (IP e usuário) | body `{ keys: string[] }` (chaves `candidate.id`). Claim atômico da sessão + lock por usuário (`tb_userLocks`); relê contas, planeja tudo antes de gravar (conflito, limite `plan.newKeys.length`, decrypt de todos os tokens) e então reconecta a conta do próprio usuário (atualiza token/username/`healthStatus=connected`/`lastError=null`) ou cria novas. Qualquer falha de gravação (inclusive `E11000` de corrida) faz rollback (deleta criadas, restaura snapshots das atualizadas) e restaura a sessão. Após gravar, para cada conta `INSTAGRAM`, faz inscrição best-effort nos webhooks (`subscribed_apps`, campos `comments,messages`) gravando `metadata.webhookSubscribedAt` ou `metadata.webhookSubscriptionError` — falha não desfaz a conexão. Retorna `{ connected: [...], updated: [...] }` (contas públicas sem tokens), sem campo `skipped` |
@@ -196,14 +196,14 @@ para `targetUrl`. Slug inexistente → 404.
 
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
-| GET | `/dashboard/summary` | autenticado | plano, cota (`monthlyQuota`, `used`, `remaining`, `percent`), contagens, interações (hoje/semana/mês/total), cliques (semana/mês/total) |
+| GET | `/dashboard/summary` | `requireActivePlan()` (plano ativo, Gift ou admin) | plano (`isGift`, `isAdmin`, `isPaid`), cota (`monthlyQuota`, `used`, `remaining`, `percent`), contagens, interações (hoje/semana/mês/total), cliques (semana/mês/total); 403 `PLAN_REQUIRED` sem plano |
 | GET | `/dashboard/analytics?days=30` | recurso `analytics` | séries diárias de interações e cliques, ranking por automação, plataforma, link e status; `days` entre 7 e 90 |
 
 ## 9. Planos (`/plan`) e catálogo (`/catalog`, `/orders`)
 
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
-| GET | `/plan/access` | autenticado | plano efetivo, `billingPlan`, `isAdmin`, `expired`, `resources`, `canExport`, `monthlyQuota`, `monthlyActionsUsed`, `monthlyActionsRemaining`, `monthlyUsagePercent`, `quotaState` (`none`/`ok`/`warning`/`critical`/`exceeded`), `maxSocialAccounts`, `labels` |
+| GET | `/plan/access` | autenticado | plano efetivo, `billingPlan`, `planName`, `isPaid`, `isAdmin`, `isGift` (Gift/cortesia), `expired`, `resources`, `canExport`, `source`, `monthlyQuota`, `monthlyActionsUsed`, `monthlyActionsRemaining`, `monthlyUsagePercent`, `quotaState` (`none`/`ok`/`warning`/`critical`/`exceeded`), `maxSocialAccounts`, `labels` |
 | GET | `/plan/resources` | público | rótulos dos recursos |
 | POST | `/plan/expire` | admin | executa expiração de assinaturas agora |
 | POST | `/plan/expire-cron` | segredo | mesma rotina para cron externo |
@@ -229,7 +229,7 @@ Campos de plano: `code`, `name`, `tagline`, `priceMonthly`, `monthlyQuota`, `max
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
 | GET | `/export/capabilities` | autenticado | `canExport`, `resources`, `formats: ['pdf','csv','xlsx']`, plano e assinatura |
-| GET | `/export/all` | `exportData` (sem bypass admin) | bundle completo: `user`, `socialAccounts` (sem tokens), `automationRules`, `shortLinks`, `linkClicks`, `interactionLogs`, `usagePeriods`, `orders`, `subscription` |
+| GET | `/export/all` | `exportData` (Pro/Agência; admin passa sempre) | bundle completo: `user`, `socialAccounts` (sem tokens), `automationRules`, `shortLinks`, `linkClicks`, `interactionLogs`, `usagePeriods`, `orders`, `subscription` |
 
 ## 11. Notificações (`/notifications`)
 
@@ -247,7 +247,30 @@ Campos de plano: `code`, `name`, `tagline`, `priceMonthly`, `monthlyQuota`, `max
 | POST | `/queue/run` | admin | body `{ batches?: 1..10 }`; recupera travados e processa lotes agora |
 | GET/POST | `/queue/cron` | `CRON_SECRET` (`Authorization: Bearer`) ou `PAYMENT_WEBHOOK_SECRET` (`x-webhook-secret`/`secret` no corpo; segredo alternativo de rotinas agendadas) | processa até 5 lotes; segredo em query não é aceito |
 
-## 13. Webhooks e Cakto
+## 13. Disparos em lote (`/broadcasts`) — recurso `broadcasts` (Pro/Agência)
+
+Público elegível: contatos que já interagiram com a conta (`tb_interactionLogs` com `status=SENT`);
+não é possível listar todos os seguidores nem enviar DM fria pela API oficial da Meta.
+
+| Método | Rota | Acesso | Descrição |
+| --- | --- | --- | --- |
+| GET | `/broadcasts` | `broadcasts` | lista campanhas do usuário (mais recentes primeiro, até 100) |
+| GET | `/broadcasts/audience?socialAccountId=` | `broadcasts` | `{ total, eligible, limit, source: 'interactions', batchSize, intervalMinutes }` |
+| POST | `/broadcasts` | `broadcasts` | cria rascunho `{ name, socialAccountId, messageText }` (spintax aceito, máx. 1000 chars) e congela os destinatários elegíveis; limite `BROADCAST_MAX_RECIPIENTS` (10.000) |
+| PUT | `/broadcasts/:id` | `broadcasts` | edita `name`/`messageText` somente em `DRAFT` |
+| POST | `/broadcasts/:id/start` | `broadcasts` | inicia/retoma: enfileira lotes FIFO de até `batchSize` (100) espaçados `intervalMinutes` (15); 400 `BROADCAST_NO_RECIPIENTS`; 409 `BROADCAST_ALREADY_RUNNING` (já há campanha `SENDING` na conta) |
+| POST | `/broadcasts/:id/pause` | `broadcasts` | pausa campanha `SENDING`; invalida geração/jobs pendentes e preserva os contatos ainda `PENDING` |
+| POST | `/broadcasts/:id/cancel` | `broadcasts` | cancela `DRAFT`/`PAUSED` (em `SENDING` → 409 `BROADCAST_PAUSE_BEFORE_CANCEL`); pendentes viram `SKIPPED` |
+| DELETE | `/broadcasts/:id` | `broadcasts` | exclui apenas `DRAFT` ou `CANCELED` (remove destinatários e jobs) |
+| POST | `/broadcasts/cron` | segredo de cron (`CRON_SECRET`/`PAYMENT_WEBHOOK_SECRET`; em dev sem segredos é aberto) | processa até 5 jobs de lote vencidos (serverless/agendador externo) |
+
+- Estados da campanha: `DRAFT` → `SENDING` → `COMPLETED` / `PAUSED` (retomável) / `CANCELED`.
+- Cada DM enviada consome 1 execução da cota (admin não consome; falha estorna).
+- Pausa automática com `lastError`: `quota-exhausted`, `token-error`, `too-many-failures`,
+  `plan-required`, `account-inactive`, `account-not-found`, `batch-failed`.
+- Detalhes de fila/ritmo em `DISPAROS_EM_LOTE.md`.
+
+## 14. Webhooks e Cakto
 
 | Método | Rota | Descrição |
 | --- | --- | --- |
@@ -269,7 +292,7 @@ Campos de plano: `code`, `name`, `tagline`, `priceMonthly`, `monthlyQuota`, `max
 
 Detalhes em `WEBHOOKS_E_FILA_FIFO.md` e [`INTEGRACAO_CAKTO.md`](INTEGRACAO_CAKTO.md).
 
-## 14. Códigos de status comuns
+## 15. Códigos de status comuns
 
 | Status | Quando |
 | --- | --- |

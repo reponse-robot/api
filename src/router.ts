@@ -14,13 +14,14 @@ import ShortLinkRouter from './modules/shortLinks/shortLinkRouter.ts'
 import ActivityRouter from './modules/activity/activityRouter.ts'
 import DashboardRouter from './modules/dashboard/dashboardRouter.ts'
 import QueueRouter from './modules/queue/queueRouter.ts'
+import BroadcastRouter from './modules/broadcasts/broadcastRouter.ts'
 import ShortLinkController from './modules/shortLinks/shortLinkController.ts'
 import { asyncHandler } from './helpers/http.ts'
 
 const router = express.Router()
 
 router.get('/health', (_req, res) => {
-  res.json({ success: true, data: { status: 'ok', service: 'Comentou API' } })
+  res.json({ success: true, data: { status: 'ok', service: 'DMGo API' } })
 })
 
 router.use('/auth', AuthRouter)
@@ -35,6 +36,7 @@ router.use('/links', ShortLinkRouter)
 router.use('/activity', ActivityRouter)
 router.use('/dashboard', DashboardRouter)
 router.use('/queue', QueueRouter)
+router.use('/broadcasts', BroadcastRouter)
 router.use('/catalog', CatalogRouter)
 router.use('/orders', OrderRouter)
 router.use('/plan', PlanRouter)

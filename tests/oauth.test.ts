@@ -740,7 +740,7 @@ test('cookie de nonce: atributos HttpOnly/SameSite=Lax/Path/Max-Age/Secure e lim
   assert.ok(prod.endsWith('; Secure'))
 
   const clearDev = clearOAuthNonceCookie({ secure: false })
-  assert.match(clearDev, /^comentou_oauth_nonce=;/)
+  assert.match(clearDev, /^dmgo_oauth_nonce=;/)
   assert.ok(clearDev.includes('Path=/api/v1/social-accounts/oauth'))
   assert.ok(clearDev.includes('Max-Age=0'))
   assert.ok(clearDev.includes('HttpOnly'))

@@ -1,6 +1,6 @@
 # Integração oficial com a Meta (Instagram/Facebook)
 
-O Comentou usa **somente APIs oficiais da Meta**:
+O DMGo usa **somente APIs oficiais da Meta**:
 
 - **Webhooks** (`/social-accounts/webhooks/meta`) para receber comentários e menções de contas Instagram
   Professional e Páginas do Facebook.
@@ -147,7 +147,7 @@ Review e variáveis) está em [`META_OAUTH.md`](META_OAUTH.md). Resumo:
    (OAuth oficial — ver [`META_OAUTH.md`](META_OAUTH.md)); o modo **“Conexão manual
    (avançado)”** continua disponível para colar um token de longa duração manualmente.
    No **Instagram API with Unified Login**, a troca do `code` pode retornar um Business
-   Integration System User Access Token (sem expiração): o Comentou não exige
+   Integration System User Access Token (sem expiração): o DMGo não exige
    `fb_exchange_token` (só tenta quando o token tem `expires_in`; falha no exchange usa o token
    original) e descobre as contas Instagram por
    `GET /me/assigned_instagram_accounts?fields=id,username,name` (paginado), mantendo

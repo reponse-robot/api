@@ -1,6 +1,6 @@
 # OAuth oficial da Meta (Instagram Professional + Páginas do Facebook)
 
-Fluxo de conexão **multi-usuário** em que cada usuário do Comentou autoriza o app da Meta na
+Fluxo de conexão **multi-usuário** em que cada usuário do DMGo autoriza o app da Meta na
 própria conta, escolhe quais Páginas do Facebook e contas Instagram Professional deseja
 conectar e volta para o front sem colar token manualmente. O modo manual (token colado) continua
 disponível como opção secundária **“Conexão manual (avançado)”**.
@@ -14,7 +14,7 @@ disponível como opção secundária **“Conexão manual (avançado)”**.
   retornados pela API nem registrados em log.
 - **Instagram API with Unified Login:** o `config_id` é do Facebook Login for Business e a troca
   do `code` pode devolver um **Business Integration System User Access Token** (não expira). O
-  Comentou **não depende de `fb_exchange_token`**: se o token já vier sem expiração (`expires_in`
+  DMGo **não depende de `fb_exchange_token`**: se o token já vier sem expiração (`expires_in`
   ausente/0) ele é usado direto; se `fb_exchange_token` falhar, o fluxo segue com o token
   original do `code` (nunca aborta por causa do exchange). A descoberta principal das contas
   Instagram é `GET /me/assigned_instagram_accounts?fields=id,username,name` (paginado), com
@@ -62,7 +62,7 @@ disponível como opção secundária **“Conexão manual (avançado)”**.
    - Tipo de login: *Login for Business* (ou *General* para testes internos);
    - Marcar as permissões acima;
    - Token: *User access token* ou, no **Instagram API with Unified Login**, *Business
-     Integration System User Access Token* (não expira). O Comentou aceita os dois: tenta
+     Integration System User Access Token* (não expira). O DMGo aceita os dois: tenta
      `fb_exchange_token` apenas quando o token do `code` tem expiração e, se o exchange falhar,
      usa o token original sem abortar o OAuth.
    - Copiar o **Configuration ID** → `META_LOGIN_CONFIG_ID`. Com ele definido, o diálogo usa
@@ -72,7 +72,7 @@ disponível como opção secundária **“Conexão manual (avançado)”**.
 4. **URIs de redirecionamento OAuth**: em *Facebook Login for Business → Configurações* (e na
    configuração do caso de uso, quando aplicável) cadastrar **exatamente** a URL de callback:
    - Produção: `https://<API_PUBLICA>/api/v1/social-accounts/oauth/callback`
-     (ex.: `https://api.comentou.app.br/api/v1/social-accounts/oauth/callback`);
+     (ex.: `https://api.dmgo.com.br/api/v1/social-accounts/oauth/callback`);
    - Desenvolvimento: `http://localhost:2222/api/v1/social-accounts/oauth/callback`.
    O valor precisa ser **idêntico** ao `META_OAUTH_REDIRECT_URI` da API (sem barra final, mesmo
    protocolo/host/porta) e ser **HTTPS em produção** (HTTP só é aceito em
@@ -154,7 +154,7 @@ habilitar/desabilitar o botão principal. `enabled` só é `true` com `META_APP_
 ## 3. Fluxo ponta a ponta
 
 ```
-Front (/contas)                  API Comentou                          Meta
+Front (/contas)                  API DMGo                          Meta
    │ POST /oauth/start ──────────▶ gera state HMAC { userId, nonce, exp }
    │ (credentials: include)       │ grava cookie HttpOnly SameSite=Lax com o nonce
    │◀──── { url } + Set-Cookie ─── monta dialog/oauth (config_id ou scope)
@@ -192,7 +192,7 @@ Front (/contas)                  API Comentou                          Meta
   `{ userId, nonce, exp }` em base64url + HMAC-SHA256 com `JWT_KEY` (fallback de dev quando
   vazio; em produção `JWT_KEY` é obrigatório), comparação em tempo constante e expiração.
   O `nonce` é aleatório (32 bytes, uso único) e também fica em cookie
-  `comentou_oauth_nonce` (`helpers/oauthCookie.ts`) com `HttpOnly`, `SameSite=Lax`,
+  `dmgo_oauth_nonce` (`helpers/oauthCookie.ts`) com `HttpOnly`, `SameSite=Lax`,
   `Path=/api/v1/social-accounts/oauth`, `Max-Age` igual ao TTL do state e `Secure` em produção
   (em dev HTTP não leva `Secure`).
 - O callback exige que o cookie exista e bata em tempo constante com o nonce do state; sem
@@ -202,8 +202,8 @@ Front (/contas)                  API Comentou                          Meta
 - O front chama `POST /oauth/start` com `credentials: 'include'` (`FRONT/src/lib/api.ts`) e a
   API responde CORS com `credentials: true` e origem refletida pelo callback existente
   (`src/server.ts`/`src/config/cors.ts`). O callback é navegação top-level GET da Meta, então o
-  cookie `SameSite=Lax` é enviado. Front e API devem ser **same-site** (ex.: `comentou.app.br`
-  e `api.comentou.app.br`, ou `localhost:5173`/`localhost:2222` em dev); se ficarem em sites
+  cookie `SameSite=Lax` é enviado. Front e API devem ser **same-site** (ex.: `dmgo.com.br`
+  e `api.dmgo.com.br`, ou `localhost:5173`/`localhost:2222` em dev); se ficarem em sites
   diferentes, o navegador pode bloquear o cookie `Lax` no `start` cross-site.
 - O callback é **público** porque a Meta redireciona o navegador sem header `Authorization`.
   A confiança vem do `state` assinado (identifica o usuário), do cookie de nonce (vínculo com o
@@ -260,7 +260,7 @@ de contas Instagram é:
   (System User token / resposta sem `expires_in`) ou a expiração calculada (~60 dias) quando a
   Meta informa `expires_in`.
 - O token do `code` é trocado em `/oauth/access_token` (com `redirect_uri`); se a resposta não
-  trouxer `expires_in` (ou `expires_in <= 0`), o Comentou **não chama** `fb_exchange_token` e usa
+  trouxer `expires_in` (ou `expires_in <= 0`), o DMGo **não chama** `fb_exchange_token` e usa
   o token direto. Se chamar e o `fb_exchange_token` falhar, segue com o token original do `code`
   (o callback não aborta). `exchangeForLongLivedToken` continua exportado para o fluxo clássico e
   testes.
@@ -428,7 +428,7 @@ Candidato público (`GET session`):
 - **CSRF/state + vínculo com o navegador**: o state é HMAC-SHA256 sobre payload base64url com
   `userId`, `nonce` aleatório de uso único (32 bytes) e `exp`; comparação em tempo constante
   (`crypto.timingSafeEqual`); validade `META_OAUTH_STATE_TTL_MS`. O `nonce` também é gravado em
-  cookie `comentou_oauth_nonce` com `HttpOnly`, `SameSite=Lax`,
+  cookie `dmgo_oauth_nonce` com `HttpOnly`, `SameSite=Lax`,
   `Path=/api/v1/social-accounts/oauth`, `Max-Age` igual ao TTL do state e `Secure` em produção
   (em dev HTTP não leva `Secure`). O callback público exige o cookie e compara o nonce com o do
   state em tempo constante: sem cookie ou divergente → redirect `invalid_state` sem trocar o
@@ -537,12 +537,12 @@ Candidato público (`GET session`):
 | --- | --- |
 | Botão “Conectar com Instagram/Facebook” desabilitado e aviso de indisponibilidade | `GET /oauth/status` retornou `enabled: false` — faltam `META_APP_ID`, `META_APP_SECRET` ou redirect URI válido (`META_OAUTH_REDIRECT_URI`/`PUBLIC_API_URL`; em produção precisa ser HTTPS e não cai em localhost); ver `missing` na resposta. Use a conexão manual ou configure o `.env` e reinicie a API |
 | `POST /oauth/start` → `503 META_OAUTH_NOT_CONFIGURED` | mesma causa acima (API sem env de OAuth ou redirect ausente/inválido em produção) |
-| Retorno `?oauth=error&reason=invalid_state` | `state` expirado (`META_OAUTH_STATE_TTL_MS`), adulterado, `JWT_KEY` diferente entre start e callback (instâncias com segredos distintos), **cookie `comentou_oauth_nonce` ausente** (outro navegador, cookie bloqueado, front/API cross-site) ou nonce divergente. Refazer a conexão no mesmo navegador; em produção garantir front/API same-site e HTTPS |
+| Retorno `?oauth=error&reason=invalid_state` | `state` expirado (`META_OAUTH_STATE_TTL_MS`), adulterado, `JWT_KEY` diferente entre start e callback (instâncias com segredos distintos), **cookie `dmgo_oauth_nonce` ausente** (outro navegador, cookie bloqueado, front/API cross-site) ou nonce divergente. Refazer a conexão no mesmo navegador; em produção garantir front/API same-site e HTTPS |
 | `Set-Cookie` do nonce não aparece no navegador após `POST /oauth/start` | CORS sem `credentials: true` na API, front sem `credentials: 'include'`, ou front/API em sites diferentes bloqueando cookie `SameSite=Lax`. Conferir `server.ts`/`cors.ts` e `FRONT/src/lib/api.ts` |
 | Retorno `?oauth=empty` | Nenhuma conta utilizável: `assigned_instagram_accounts` e `/me/accounts` vieram vazios (permissões `instagram_basic`/`instagram_manage_comments`/`instagram_manage_messages`/`pages_show_list` não concedidas no `config_id`/escopos ou nenhuma conta IG atribuída ao system user/Página) |
 | Retorno `?oauth=error&reason=meta_error` | Redirect URI diferente do cadastrado, App Secret incorreto, `code` já usado/expirado ou permissão negada. Conferir logs da API (`[oauth] callback falhou em <step>`) e o painel da Meta |
 | `403 ACCOUNT_LIMIT_REACHED` no complete | Seleção tem mais contas novas do que as vagas do plano (`available`). A sessão é restaurada e o front refaz a leitura: desmarque contas ou faça upgrade |
-| `409 ACCOUNT_ALREADY_CONNECTED` no complete | Conta já conectada em outro usuário do Comentou (inclusive corrida no índice único). Rollback + sessão restaurada; o front refaz a leitura e a conta aparece como “Indisponível” — desmarque-a e tente de novo |
+| `409 ACCOUNT_ALREADY_CONNECTED` no complete | Conta já conectada em outro usuário do DMGo (inclusive corrida no índice único). Rollback + sessão restaurada; o front refaz a leitura e a conta aparece como “Indisponível” — desmarque-a e tente de novo |
 | `409 ACCOUNT_OPERATION_IN_PROGRESS` (complete ou criação manual) | Outra operação de contas do mesmo usuário está em andamento (lock `tb_userLocks` ocupado). A sessão é restaurada; aguarde alguns segundos e tente novamente |
 | `500` genérico no complete | Erro inesperado durante a gravação: a API faz rollback (sem criação parcial), restaura a sessão e loga só nome/código do erro. O front fecha o fluxo por segurança; iniciar a conexão novamente |
 | `410 OAUTH_SESSION_EXPIRED` / `404 OAUTH_SESSION_NOT_FOUND` | Sessão passou de `META_OAUTH_SESSION_TTL_MS`, já foi concluída/cancelada ou é de outro usuário. Inicie novamente |

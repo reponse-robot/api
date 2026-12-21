@@ -11,6 +11,10 @@ import { migrateUserTypes } from './modules/users/userMigration.ts'
 import { expireOverdueSubscriptions } from './modules/plans/subscriptionExpirationService.ts'
 import { clearExpiredEmailVerificationTokens } from './modules/auth/authService.ts'
 import { startQueueWorker, stopQueueWorker } from './modules/queue/queueWorker.ts'
+import {
+  startBroadcastQueueWorker,
+  stopBroadcastQueueWorker,
+} from './modules/broadcasts/broadcastQueueWorker.ts'
 import ShortLinkController from './modules/shortLinks/shortLinkController.ts'
 import { asyncHandler } from './helpers/http.ts'
 import { rateLimit } from './middleware/rateLimit.middleware.ts'
@@ -87,7 +91,7 @@ app.use('/api/v1', router)
 app.get('/r/:slug', asyncHandler(ShortLinkController.redirect))
 
 app.get('/health', (_req: Request, res: Response) => {
-  res.json({ success: true, data: { status: 'ok', service: 'Comentou API' } })
+  res.json({ success: true, data: { status: 'ok', service: 'DMGo API' } })
 })
 
 app.use((_req: Request, res: Response) => {
@@ -165,11 +169,14 @@ if (!isServerless) {
       // Worker FIFO em MongoDB (lotes de 100). Em serverless, use /queue/cron.
       if (env.QUEUE_WORKER_ENABLED) {
         startQueueWorker()
+        // Worker dos disparos em lote: mesma fila MongoDB/FIFO, lotes de 100
+        // destinatários a cada 15 minutos (jobs agendados por nextRunAt).
+        startBroadcastQueueWorker()
         console.log('[fila] worker FIFO iniciado (lotes de ' + env.QUEUE_BATCH_SIZE + ').')
       }
 
       app.listen(env.PORT, () => {
-        console.log(`🚀 Comentou API em http://localhost:${env.PORT}/api/v1`)
+        console.log(`🚀 DMGo API em http://localhost:${env.PORT}/api/v1`)
         const publicBase = env.PUBLIC_API_URL
         console.log(`[Meta] OAuth callback: ${env.META_OAUTH_REDIRECT_URI || '(não configurado)'}`)
         console.log(
@@ -193,6 +200,7 @@ if (!isServerless) {
 
   const shutdown = () => {
     stopQueueWorker()
+    stopBroadcastQueueWorker()
   }
   process.on('SIGINT', shutdown)
   process.on('SIGTERM', shutdown)

@@ -1,4 +1,4 @@
-# Comentou — API
+# DMGo — API
 
 > **Comentou, chegou na DM.** Automação de comentários → DM para criadores e infoprodutores no
 > Instagram e Facebook, com fila FIFO em MongoDB, cotas mensais de execuções, 3 planos pagos
@@ -33,7 +33,7 @@ Exemplo mínimo de `.env` local:
 ENVIRONMENT=DEVELOP
 PORT=2222
 JWT_KEY=dev-secret
-MONGO_URI=mongodb://127.0.0.1:27017/comentou
+MONGO_URI=mongodb://127.0.0.1:27017/dmgo
 FRONT_URL=http://localhost:5173
 # PUBLIC_API_URL=https://xxxx.trycloudflare.com (túnel cloudflared em dev)
 META_GRAPH_ENABLED=false
@@ -55,7 +55,8 @@ simulados e toda a fila pode ser testada localmente.
 - `/links` e `/r/:slug` — links curtos e rastreamento de cliques
 - `/activity` — histórico de interações (recurso `automations`)
 - `/dashboard` — resumo e relatórios avançados (`analytics` no Pro/Agência)
-- `/queue` — estatísticas/execução da fila FIFO (admin e cron)
+- `/queue` — estatísticas/execução da fila FIFO de comentários (admin e cron)
+- `/broadcasts` — disparos em lote para contatos elegíveis (Pro/Agência; fila FIFO própria, lotes de 100 a cada 15 min) e `/broadcasts/cron` para serverless
 - `/catalog`, `/orders` — catálogo de 3 planos pagos (máx. 3 ativos; sem plano gratuito), loja de serviços e pedidos
 - `/plan` — acesso efetivo (recursos, cota de execuções, alertas 70/90/100), expiração de assinaturas
 - `/export` — capabilities e exportação completa (`exportData`)
@@ -73,7 +74,8 @@ Detalhes em [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md).
 | [`docs/ARQUITETURA.md`](docs/ARQUITETURA.md) | camadas, pastas, ciclo de request, modelo de dados |
 | [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) | todas as rotas, payloads e códigos |
 | [`docs/ADMINISTRACAO.md`](docs/ADMINISTRACAO.md) | escopo administrativo completo (planos, recursos, usuários, webhooks) |
-| [`docs/PLANOS_E_COTAS.md`](docs/PLANOS_E_COTAS.md) | matriz v7 (3 planos pagos, sem Free comercial), `PlanAccess`, cota mensal atômica de execuções, alertas, expiração |
+| [`docs/PLANOS_E_COTAS.md`](docs/PLANOS_E_COTAS.md) | matriz v9 (3 planos pagos com preços de validação, sem Free comercial), `PlanAccess` (inclui Gift), cota mensal atômica, alertas, expiração |
+| [`docs/DISPAROS_EM_LOTE.md`](docs/DISPAROS_EM_LOTE.md) | disparos em lote: público elegível, fila FIFO em lotes de 100 a cada 15 min, worker/cron, pausa automática, limites e endpoints |
 | [`docs/WEBHOOKS_E_FILA_FIFO.md`](docs/WEBHOOKS_E_FILA_FIFO.md) | webhook da Meta, fila FIFO (lotes de 100, `claimToken`), webhook de pagamento |
 | [`docs/META_GRAPH.md`](docs/META_GRAPH.md) | Graph API oficial, criptografia de tokens, modo simulado |
 | [`docs/META_OAUTH.md`](docs/META_OAUTH.md) | OAuth oficial multi-usuário da Meta: app no Meta for Developers, `config_id`, callback, sessão temporária, rotas e segurança |

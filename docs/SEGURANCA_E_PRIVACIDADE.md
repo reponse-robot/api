@@ -1,4 +1,4 @@
-# Segurança e privacidade — Comentou API
+# Segurança e privacidade — DMGo API
 
 ## 1. Autenticação e sessão
 
@@ -86,7 +86,7 @@
 - Erros de token da Meta (190/102) marcam a conta como `needs_reconnect`, sem expor o token.
 - **OAuth da Meta**: `state` assinado com HMAC-SHA256 (`{ userId, nonce, exp }`, comparação em
   tempo constante e TTL `META_OAUTH_STATE_TTL_MS`) impede CSRF, e o `nonce` aleatório de uso
-  único é gravado em cookie `comentou_oauth_nonce` (`HttpOnly`, `SameSite=Lax`,
+  único é gravado em cookie `dmgo_oauth_nonce` (`HttpOnly`, `SameSite=Lax`,
   `Path=/api/v1/social-accounts/oauth`, `Max-Age` = TTL do state, `Secure` em produção) para
   vincular o fluxo ao navegador que o iniciou. O callback público exige o cookie e compara o
   nonce em tempo constante (sem cookie/divergente → `invalid_state` sem trocar o `code`), apaga
@@ -115,8 +115,8 @@
     interações, cotas, assinaturas e pedidos, seguida da exclusão do usuário.
 - **Contas sociais**: excluir remove as automações vinculadas; excluir link remove cliques e
   limpa referências em automações.
-- **Front**: tokens nunca são guardados em `localStorage` (apenas o JWT de sessão `comentou.auth`
-  e o tema `comentou.theme`); exportações são geradas no navegador; o service worker não faz
+- **Front**: tokens nunca são guardados em `localStorage` (apenas o JWT de sessão `dmgo.auth`
+  e o tema `dmgo.theme`); exportações são geradas no navegador; o service worker não faz
   cache de respostas da API.
 
 ## 6. Validação de entrada

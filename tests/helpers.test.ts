@@ -48,7 +48,7 @@ test('matriz de planos: 3 planos pagos, sem Free comercial e paywall para sem pl
   assert.equal(planLabel('agencia'), 'Agência')
   assert.equal(planLabel('free'), 'Sem plano')
   assert.equal(MAX_ACTIVE_PLANS, 3)
-  assert.ok(PLAN_MATRIX_VERSION >= 6)
+  assert.ok(PLAN_MATRIX_VERSION >= 9)
 
   // Sem plano (sentinela `free`) não tem cota, contas nem recursos.
   assert.equal(defaultQuotaForPlan('free'), 0)
@@ -61,18 +61,19 @@ test('matriz de planos: 3 planos pagos, sem Free comercial e paywall para sem pl
   assert.equal(defaultResourcesForPlan('free').analytics, false)
   assert.equal(defaultResourcesForPlan('free').exportData, false)
 
-  // 3 planos pagos: Criador / Pro / Agência.
-  assert.equal(defaultQuotaForPlan('criador'), 5000)
-  assert.equal(defaultQuotaForPlan('pro'), 25000)
+  // 3 planos pagos: Criador / Pro / Agência (preços de validação).
+  assert.equal(defaultQuotaForPlan('criador'), 3000)
+  assert.equal(defaultQuotaForPlan('pro'), 15000)
   assert.equal(defaultQuotaForPlan('agencia'), 100000)
-  assert.equal(defaultPriceForPlan('criador'), 39.9)
-  assert.equal(defaultPriceForPlan('pro'), 89.9)
-  assert.equal(defaultPriceForPlan('agencia'), 179.9)
+  assert.equal(defaultPriceForPlan('criador'), 29.9)
+  assert.equal(defaultPriceForPlan('pro'), 69.9)
+  assert.equal(defaultPriceForPlan('agencia'), 149.9)
   assert.equal(defaultMaxAccountsForPlan('criador'), 1)
   assert.equal(defaultMaxAccountsForPlan('pro'), 3)
   assert.equal(defaultMaxAccountsForPlan('agencia'), 5)
 
-  // Matriz de recursos: entrada já opera; Pro+ libera analytics/exportação/TikTok.
+  // Matriz de recursos: entrada já opera; Pro+ libera analytics/exportação.
+  // TikTok fica como recurso de roadmap (não anunciado nos planos por ora).
   assert.equal(defaultResourcesForPlan('criador').automations, true)
   assert.equal(defaultResourcesForPlan('criador').shortLinks, true)
   assert.equal(defaultResourcesForPlan('criador').store, true)
@@ -81,7 +82,11 @@ test('matriz de planos: 3 planos pagos, sem Free comercial e paywall para sem pl
   assert.equal(defaultResourcesForPlan('criador').tiktokBeta, false)
   assert.equal(defaultResourcesForPlan('pro').analytics, true)
   assert.equal(defaultResourcesForPlan('pro').exportData, true)
-  assert.equal(defaultResourcesForPlan('pro').tiktokBeta, true)
+  assert.equal(defaultResourcesForPlan('pro').tiktokBeta, false)
+  assert.equal(defaultResourcesForPlan('criador').broadcasts, false)
+  assert.equal(defaultResourcesForPlan('pro').broadcasts, true)
+  assert.equal(defaultResourcesForPlan('agencia').broadcasts, true)
+  assert.equal(defaultResourcesForPlan('free').broadcasts, false)
   assert.equal(defaultResourcesForPlan('agencia').exportData, true)
 
   // Alertas de cota no estilo ManyChat (70/90/100) com teto rígido.
@@ -141,7 +146,7 @@ test('assinatura HMAC da Meta é validada em tempo constante', async () => {
   assert.equal(verifyMetaSignature(undefined, signature, 'app-secret'), false)
 })
 
-test('e-mails usam a marca Comentou, slogan, rodapé e escapam HTML', async () => {
+test('e-mails usam a marca DMGo, slogan, rodapé e escapam HTML', async () => {
   const {
     buildAccessCredentialsEmailHtml,
     buildEmailVerificationEmailHtml,
@@ -153,28 +158,28 @@ test('e-mails usam a marca Comentou, slogan, rodapé e escapam HTML', async () =
     name: 'Ana <b>Lima</b>',
     email: 'ana@exemplo.com',
     password: 'K9mP2xQ7!aB4',
-    loginUrl: 'https://comentou.app.br/login',
+    loginUrl: 'https://dmgo.com.br/login',
     planLabel: 'Criador',
   })
   assert.match(credential, /ana@exemplo\.com/)
   assert.match(credential, /K9mP2xQ7!aB4/)
   assert.match(credential, /Esqueci a senha/)
   assert.match(credential, /uso único/)
-  assert.match(credential, /https:\/\/comentou\.app\.br\/login/)
-  assert.match(credential, /https:\/\/comentou\.app\.br\/configuracoes/)
-  assert.match(credential, /Comentou Criador/)
+  assert.match(credential, /https:\/\/dmgo\.com\.br\/login/)
+  assert.match(credential, /https:\/\/dmgo\.com\.br\/configuracoes/)
+  assert.match(credential, /DMGo Criador/)
   assert.match(credential, /Ana &lt;b&gt;Lima&lt;\/b&gt;/)
   assert.ok(!credential.includes('<b>Lima</b>'))
 
-  const reset = buildPasswordResetEmailHtml('Ana', 'https://comentou.app.br/redefinir-senha?token=abc')
-  const verify = buildEmailVerificationEmailHtml('Ana', 'https://comentou.app.br/validate?token=abc')
+  const reset = buildPasswordResetEmailHtml('Ana', 'https://dmgo.com.br/redefinir-senha?token=abc')
+  const verify = buildEmailVerificationEmailHtml('Ana', 'https://dmgo.com.br/validate?token=abc')
   for (const html of [credential, reset, verify]) {
     assert.match(html, /Comentou, chegou na DM\./)
-    assert.match(html, /comentou\.app\.br/)
+    assert.match(html, /dmgo\.com\.br/)
     assert.match(html, /Este é um e-mail automático/)
   }
-  assert.match(reset, /contato@comentou\.app\.br/)
-  assert.match(verify, /contato@comentou\.app\.br/)
+  assert.match(reset, /contato@dmgo\.com\.br/)
+  assert.match(verify, /contato@dmgo\.com\.br/)
   assert.match(verify, /30 minutos/)
 
   const weekly = buildWeeklySummaryEmailHtml({
@@ -182,10 +187,10 @@ test('e-mails usam a marca Comentou, slogan, rodapé e escapam HTML', async () =
     weekInteractions: 120,
     weekClicks: 45,
     quotaUsed: 820,
-    quotaTotal: 5000,
+    quotaTotal: 3000,
     quotaPercent: 16.4,
     topAutomation: { name: 'Palavra <script>', count: 80 },
-    appUrl: 'https://comentou.app.br',
+    appUrl: 'https://dmgo.com.br',
   })
   assert.match(weekly, /Ana &lt;b&gt;Lima&lt;\/b&gt;/)
   assert.match(weekly, /Palavra &lt;script&gt;/)

@@ -77,7 +77,7 @@ export const env = {
   MONGO_USER: process.env['MONGO_USER'] || '',
   MONGO_PASSWORD: process.env['MONGO_PASSWORD'] || '',
   MONGO_URL: process.env['MONGO_URL'] || '',
-  MONGO_ENVIRONMENT: process.env['MONGO_ENVIRONMENT'] || 'comentou',
+  MONGO_ENVIRONMENT: process.env['MONGO_ENVIRONMENT'] || 'dmgo',
 
   APP_URL: process.env['FRONT_URL'] || process.env['APP_URL'] || 'http://localhost:5173',
   CORS_ORIGINS: process.env['CORS_ORIGINS'] || process.env['FRONT_URL'] || '',
@@ -96,7 +96,7 @@ export const env = {
     `http://localhost:${PORT}`
   ).replace(/\/$/, ''),
   // Sal usado para gerar o hash do IP nos cliques (nunca guardamos o IP puro).
-  CLICK_IP_SALT: process.env['CLICK_IP_SALT'] || process.env['JWT_KEY'] || 'comentou-dev-salt',
+  CLICK_IP_SALT: process.env['CLICK_IP_SALT'] || process.env['JWT_KEY'] || 'dmgo-dev-salt',
 
   // Chave AES-256-GCM para criptografar tokens das contas sociais (64 hex ou base64 de 32 bytes).
   TOKEN_ENCRYPTION_KEY: process.env['TOKEN_ENCRYPTION_KEY'] || '',
@@ -118,6 +118,17 @@ export const env = {
   META_OAUTH_STATE_TTL_MS: int(process.env['META_OAUTH_STATE_TTL_MS'], 10 * 60 * 1000),
   // TTL da sessão temporária de seleção de contas (tokens criptografados).
   META_OAUTH_SESSION_TTL_MS: int(process.env['META_OAUTH_SESSION_TTL_MS'], 15 * 60 * 1000),
+
+  // Disparos em lote (broadcast) para contatos que já interagiram com a conta.
+  // Modelo de teste: lotes de 100 contatos a cada 15 minutos, com fila MongoDB
+  // própria (mesmo padrão FIFO/claimToken da fila de webhooks).
+  BROADCAST_BATCH_SIZE: intInRange(process.env['BROADCAST_BATCH_SIZE'], 100, 1, 100),
+  BROADCAST_INTERVAL_MINUTES: intInRange(process.env['BROADCAST_INTERVAL_MINUTES'], 15, 1, 1440),
+  BROADCAST_SEND_DELAY_MS: intInRange(process.env['BROADCAST_SEND_DELAY_MS'], 500, 0, 5000),
+  BROADCAST_MAX_RECIPIENTS: intInRange(process.env['BROADCAST_MAX_RECIPIENTS'], 10000, 1, 100000),
+  BROADCAST_WORKER_IDLE_MS: intInRange(process.env['BROADCAST_WORKER_IDLE_MS'], 15000, 1000, 600000),
+  BROADCAST_MAX_ATTEMPTS: intInRange(process.env['BROADCAST_MAX_ATTEMPTS'], 3, 1, 10),
+  BROADCAST_LOCK_TIMEOUT_MS: int(process.env['BROADCAST_LOCK_TIMEOUT_MS'], 10 * 60 * 1000),
 
   // Fila FIFO (MongoDB) em lotes de 100.
   QUEUE_BATCH_SIZE: int(process.env['QUEUE_BATCH_SIZE'], 100),
@@ -159,16 +170,16 @@ export const env = {
   ADMIN_STRICT: bool(process.env['ADMIN_STRICT'], false),
 
   // E-mail transacional.
-  SUPPORT_EMAIL: process.env['SUPPORT_EMAIL'] || 'contato@comentou.app.br',
+  SUPPORT_EMAIL: process.env['SUPPORT_EMAIL'] || 'contato@dmgo.com.br',
   EMAIL_PROVIDER: (process.env['EMAIL_PROVIDER'] || '').toLowerCase(),
   RESEND_API_KEY: process.env['RESEND_API_KEY'] || '',
-  EMAIL_FROM: process.env['EMAIL_FROM'] || 'Comentou <no-reply@comentou.app.br>',
+  EMAIL_FROM: process.env['EMAIL_FROM'] || 'DMGo <no-reply@dmgo.com.br>',
 
   SMTP_HOST: process.env['SMTP_HOST'] || '',
   SMTP_PORT,
   SMTP_USERNAME: process.env['SMTP_USERNAME'] || '',
   SMTP_PASSWORD: process.env['SMTP_PASSWORD'] || '',
-  SMTP_FROM: process.env['SMTP_FROM'] || process.env['EMAIL_FROM'] || 'Comentou <no-reply@comentou.app.br>',
+  SMTP_FROM: process.env['SMTP_FROM'] || process.env['EMAIL_FROM'] || 'DMGo <no-reply@dmgo.com.br>',
   SMTP_SECURE: bool(process.env['SMTP_SECURE'], SMTP_PORT === 465),
 }
 

@@ -1,8 +1,8 @@
 {
-  "name": "comentou.api",
+  "name": "dmgo.api",
   "version": "1.0.0",
   "private": true,
-  "description": "API do Comentou — automação de comentários em DM para Instagram e Facebook, com fila FIFO em MongoDB, cotas mensais e painel administrativo.",
+  "description": "API do DMGo — automação de comentários em DM para Instagram e Facebook, com fila FIFO em MongoDB, cotas mensais e painel administrativo.",
   "type": "module",
   "main": "src/server.ts",
   "scripts": {
@@ -10,7 +10,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test tests/helpers.test.ts tests/oauth.test.ts tests/cakto.test.ts tests/caktoProcessor.test.ts tests/gateway.test.ts tests/socialPost.test.ts",
+    "test": "node --import tsx --test tests/helpers.test.ts tests/oauth.test.ts tests/cakto.test.ts tests/caktoProcessor.test.ts tests/gateway.test.ts tests/socialPost.test.ts tests/broadcast.test.ts",
     "dev:gateway": "node scripts/dev-gateway.mjs"
   },
   "license": "ISC",

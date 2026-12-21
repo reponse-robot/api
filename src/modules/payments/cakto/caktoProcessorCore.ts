@@ -519,7 +519,7 @@ export class CaktoProcessorCore {
       // ficar com senha aleatória sem o e-mail sair; timeout/erro apenas loga.
       await this.sendCredentialsSafely({
         email,
-        name: user.name || created.user.name || email.split('@')[0] || 'Cliente Comentou',
+        name: user.name || created.user.name || email.split('@')[0] || 'Cliente DMGo',
         password: created.provisionalPassword,
         planLabel: planLabel(plan),
         loginUrl: this.deps.appLoginUrl,

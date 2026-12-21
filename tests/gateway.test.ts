@@ -51,7 +51,7 @@ test('gateway dev: preserva cookies/auth e ajusta host/x-forwarded para o upstre
   const headers = gw.buildUpstreamHeaders(
     {
       host: 'demo.trycloudflare.com',
-      cookie: 'comentou_oauth_nonce=abc',
+      cookie: 'dmgo_oauth_nonce=abc',
       authorization: 'Bearer token',
       'content-type': 'application/json',
       'x-forwarded-proto': 'https',
@@ -62,7 +62,7 @@ test('gateway dev: preserva cookies/auth e ajusta host/x-forwarded para o upstre
   )
 
   assert.equal(headers['host'], 'localhost:2222')
-  assert.equal(headers['cookie'], 'comentou_oauth_nonce=abc')
+  assert.equal(headers['cookie'], 'dmgo_oauth_nonce=abc')
   assert.equal(headers['authorization'], 'Bearer token')
   assert.equal(headers['x-forwarded-host'], 'demo.trycloudflare.com')
   assert.equal(headers['x-forwarded-proto'], 'https')
@@ -85,7 +85,7 @@ test('gateway dev (integração): proxy real encaminha /api, corpo cru, cookies,
       }
       res.writeHead(200, {
         'Content-Type': 'application/json',
-        'Set-Cookie': 'comentou_oauth_nonce=abc; HttpOnly; SameSite=Lax; Path=/api/v1/social-accounts/oauth',
+        'Set-Cookie': 'dmgo_oauth_nonce=abc; HttpOnly; SameSite=Lax; Path=/api/v1/social-accounts/oauth',
       })
       res.end(
         JSON.stringify({
@@ -123,7 +123,7 @@ test('gateway dev (integração): proxy real encaminha /api, corpo cru, cookies,
     })
     assert.equal(apiRes.status, 200)
     const setCookie = apiRes.headers.get('set-cookie') ?? ''
-    assert.match(setCookie, /comentou_oauth_nonce=abc/)
+    assert.match(setCookie, /dmgo_oauth_nonce=abc/)
     assert.match(setCookie, /HttpOnly/)
     assert.match(setCookie, /SameSite=Lax/)
     const apiBody = (await apiRes.json()) as Record<string, unknown>

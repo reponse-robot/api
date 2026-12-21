@@ -1,5 +1,5 @@
 // ============================================================================
-// Regras de plano compartilhadas pela API do Comentou.
+// Regras de plano compartilhadas pela API do DMGo.
 // Códigos comerciais vendidos: criador, pro e agencia (máximo de 3 planos,
 // todos pagos). O código `free` é mantido apenas como SENTINELA INTERNA de
 // "sem plano / sem acesso" (usuário novo, assinatura revogada ou vencida) —
@@ -47,6 +47,7 @@ export const PLAN_RESOURCE_LABELS = {
   analytics: 'Relatórios e métricas avançadas',
   tiktokBeta: 'TikTok (beta)',
   store: 'Loja de serviços',
+  broadcasts: 'Disparos em lote para contatos',
   exportData: 'Exportação completa de dados',
 } as const
 
@@ -75,6 +76,7 @@ const NO_ACCESS_RESOURCES: PlanResources = {
   analytics: false,
   tiktokBeta: false,
   store: false,
+  broadcasts: false,
   exportData: false,
 }
 
@@ -85,13 +87,14 @@ const CRIADOR_RESOURCES: PlanResources = {
   analytics: false,
   tiktokBeta: false,
   store: true,
+  broadcasts: false,
   exportData: false,
 }
 
 const PRO_RESOURCES: PlanResources = {
   ...CRIADOR_RESOURCES,
   analytics: true,
-  tiktokBeta: true,
+  broadcasts: true,
   exportData: true,
 }
 
@@ -102,8 +105,8 @@ const AGENCIA_RESOURCES: PlanResources = {
 /** Cotas mensais de execuções (1 execução = 1 comentário processado). */
 export const DEFAULT_PLAN_QUOTA: Record<PlanCode, number> = {
   [NO_PLAN_CODE]: 0,
-  criador: 5_000,
-  pro: 25_000,
+  criador: 3_000,
+  pro: 15_000,
   agencia: 100_000,
 }
 
@@ -118,9 +121,9 @@ export const DEFAULT_PLAN_MAX_ACCOUNTS: Record<PlanCode, number> = {
 /** Preço mensal de referência em reais (o admin pode alterar no painel). */
 export const DEFAULT_PLAN_PRICE: Record<PlanCode, number> = {
   [NO_PLAN_CODE]: 0,
-  criador: 39.9,
-  pro: 89.9,
-  agencia: 179.9,
+  criador: 29.9,
+  pro: 69.9,
+  agencia: 149.9,
 }
 
 /** Recursos padrão por nível (o admin pode sobrescrever no painel). */
@@ -133,7 +136,7 @@ export function defaultResourcesForPlan(value: string | null | undefined): PlanR
 }
 
 /** Versão da matriz de quotas/recursos. Subir esse número força a migração nos planos. */
-export const PLAN_MATRIX_VERSION = 7
+export const PLAN_MATRIX_VERSION = 9
 
 export function defaultQuotaForPlan(value: string | null | undefined): number {
   const code = normalizePlanCode(value) as PlanCode
@@ -159,7 +162,7 @@ export function defaultTaglineForPlan(value: string | null | undefined): string 
   return ''
 }
 
-/** Texto de recursos mostrado no card do plano. */
+/** Texto de recursos mostrado no card do plano (apenas o que já está disponível). */
 export function defaultFeaturesForPlan(value: string | null | undefined): string[] {
   const code = normalizePlanCode(value)
   if (code === 'agencia') {
@@ -168,23 +171,23 @@ export function defaultFeaturesForPlan(value: string | null | undefined): string
       '100.000 execuções por mês',
       'Até 5 contas de clientes em um só painel',
       'Relatórios avançados e exportação completa',
-      'Suporte prioritário dedicado',
-      'Acesso antecipado a novos recursos',
+      'Disparos em lote em ritmo seguro (100 contatos a cada 15 min)',
+      'Ideal para agências e gestão de múltiplas contas',
     ]
   }
   if (code === 'pro') {
     return [
       'Tudo do Criador',
-      '25.000 execuções por mês',
+      '15.000 execuções por mês',
       'Até 3 contas sociais conectadas',
       'Relatórios avançados e exportação completa',
-      'TikTok em beta (quando liberado)',
-      'Suporte prioritário',
+      'Disparos em lote em ritmo seguro (100 contatos a cada 15 min)',
+      'Ideal para criadores em crescimento',
     ]
   }
   if (code === 'criador') {
     return [
-      '5.000 execuções por mês',
+      '3.000 execuções por mês',
       '1 conta Instagram ou Facebook conectada',
       'Automações ilimitadas de comentário → resposta pública + DM',
       'Post específico por link ou seletor de posts recentes',

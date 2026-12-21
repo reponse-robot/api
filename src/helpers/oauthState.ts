@@ -55,7 +55,7 @@ export function normalizeOAuthErrorReason(reason: string | null | undefined): OA
   return (OAUTH_ERROR_REASONS as readonly string[]).includes(value) ? (value as OAuthErrorReason) : 'meta_error'
 }
 
-const FALLBACK_SECRET = 'comentou-oauth-state-dev-secret'
+const FALLBACK_SECRET = 'dmgo-oauth-state-dev-secret'
 
 function stateSecret(override?: string): string {
   return override || env.JWT_KEY || FALLBACK_SECRET

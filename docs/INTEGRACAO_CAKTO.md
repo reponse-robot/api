@@ -13,7 +13,8 @@
 | **Registro completo** | Comprador sem conta é criado já com o plano pago, `status=active`, `emailVerified=true`, senha forte aleatória (`generatePassword`) e e-mail de credenciais (`sendAccessCredentialsEmail`). |
 | **LGPD / minimização** | Persistimos apenas a allowlist sanitizada: sem `secret`, documento (CPF/CNPJ), telefone, endereço, nascimento ou bloco de cartão/meio de pagamento. E-mail/nome são mantidos para correlação e suporte; retenção configurável. |
 | **Idempotência** | Chave única derivada por evento/pedido em `tb_caktoEvents.providerEventKey`. Reentregas e "Reprocessar" não duplicam concessão. |
-| **Admin nunca é alterado** | Admin não muda de plano, não é rebaixado e não perde acesso por webhook. `manualAccess=true` também é preservado na revogação. |
+| **Gift (cortesia)** | `manualAccess=true` concede um dos planos pagos sem cobrança, sem expiração e fora do catálogo/vitrine. A revogação por `refund`/`chargeback` preserva o Gift; uma compra aprovada na Cakto ativa a assinatura paga e converte o Gift em assinatura normal (`manualAccess=false`). Detalhes em `PLANOS_E_COTAS.md` §3.1. |
+| **Admin nunca é alterado** | Admin não muda de plano, não é rebaixado e não perde acesso por webhook (e tem todos os recursos, incluindo exportação). `manualAccess=true` (Gift) também é preservado na revogação. |
 
 ## 2. Arquitetura
 
@@ -95,7 +96,7 @@ O front **não** é exposto no túnel. Em dev:
 > **Persistência em dev:** `JWT_KEY` vem do `.env` (não há segredo aleatório por processo) e assina
 > o `state` OAuth; em dev, sem `TOKEN_ENCRYPTION_KEY`, a chave AES-256-GCM dos tokens é derivada de
 > `JWT_KEY` (trocar `JWT_KEY` invalida state/tokens derivados). Sessão do usuário = JWT no
-> `localStorage` (`comentou.auth`) + usuário no MongoDB; sessão OAuth pendente em `tb_oauthSessions`
+> `localStorage` (`dmgo.auth`) + usuário no MongoDB; sessão OAuth pendente em `tb_oauthSessions`
 > (TTL, tokens criptografados); contas/tokens em `tb_socialAccounts`; mapeamentos/eventos Cakto em
 > `tb_caktoMappings`/`tb_caktoEvents`. Reiniciar gateway/API ou trocar a URL efêmera do
 > `trycloudflare` não perde dados no banco — apenas o cookie/`localStorage` daquele origin muda
@@ -196,7 +197,7 @@ estado não é sobrescrito (`IGNORED / stale-event`).
 
 | Grupo | Eventos | Ação |
 | --- | --- | --- |
-| **Ativação/renovação** | `purchase_approved`, `subscription_created`, `subscription_renewed`, `subscription_late_recovered` | aplica o plano do mapeamento local; `manualAccess=false`, `planSource=webhook`; cria conta se o comprador não existir |
+| **Ativação/renovação** | `purchase_approved`, `subscription_created`, `subscription_renewed`, `subscription_late_recovered` | aplica o plano do mapeamento local; `manualAccess=false` (se era Gift, passa a ser assinatura paga), `planSource=webhook`; cria conta se o comprador não existir |
 | **Cancelamento** | `subscription_paused`, `subscription_canceled` | assinatura `status=canceled`, `cancelAtPeriodEnd=true`; mantém o plano até o fim do período pago (o cron de expiração derruba depois) |
 | **Inadimplência** | `subscription_late`, `subscription_renewal_refused` | assinatura `status=past_due`; não revoga na hora |
 | **Revogação** | `refund`, `chargeback` | assinatura `canceled`; usuário volta para `free` = sem plano/sem acesso (preserva `manualAccess=true` e nunca altera admin) |

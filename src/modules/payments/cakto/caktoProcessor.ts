@@ -58,7 +58,7 @@ const defaultDeps: CaktoProcessorDeps = {
       const plan = normalizeCaktoPlanCode(input.plan)
       const provisionalPassword = generatePassword(14)
       const passwordHash = await bcrypt.hash(provisionalPassword, 10)
-      const name = input.name || input.email.split('@')[0] || 'Cliente Comentou'
+      const name = input.name || input.email.split('@')[0] || 'Cliente DMGo'
       const created = await tb_users.create({
         name,
         email: input.email,

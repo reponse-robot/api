@@ -1,4 +1,4 @@
-# Ambiente e configuração — Comentou API
+# Ambiente e configuração — DMGo API
 
 Todas as variáveis são lidas em `src/config/env.ts` (`dotenv`) e documentadas em `.env.example`.
 Variáveis ausentes assumem defaults seguros para desenvolvimento; em produção algumas são
@@ -11,14 +11,14 @@ obrigatórias.
 | `ENVIRONMENT` | `DEVELOP` | `PRODUCTION` ativa exigências de produção |
 | `PORT` | `2222` | porta HTTP real da API |
 | `TRUST_PROXY` | `1` | saltos de proxy confiados por `req.ip` (rate limit). `1` para Vercel/um proxy reverso; `0` desliga; ou número de saltos |
-| `PUBLIC_API_URL` | — | base pública HTTPS da API, **sem barra final**. Em produção ex.: `https://api.comentou.app.br`. Em dev com túnel cloudflared, a URL HTTPS gerada (ex.: `https://xxxx.trycloudflare.com`). Deriva o redirect OAuth padrão (`/api/v1/social-accounts/oauth/callback`), a URL do webhook Meta, a URL exibida do webhook Cakto e `SHORT_DOMAIN`. |
+| `PUBLIC_API_URL` | — | base pública HTTPS da API, **sem barra final**. Em produção ex.: `https://api.dmgo.com.br`. Em dev com túnel cloudflared, a URL HTTPS gerada (ex.: `https://xxxx.trycloudflare.com`). Deriva o redirect OAuth padrão (`/api/v1/social-accounts/oauth/callback`), a URL do webhook Meta, a URL exibida do webhook Cakto e `SHORT_DOMAIN`. |
 | `JWT_KEY` | — | segredo do JWT (e do `state` OAuth); **obrigatório em produção** (erro no boot se ausente). Use um valor persistente no `.env` — não há segredo aleatório por processo. |
 | `JWT_EXPIRES_IN` | `7d` | validade do token |
 | `FRONT_URL` / `APP_URL` | `http://localhost:5173` | URL pública do front usada em e-mails e CORS; `FRONT_URL` tem prioridade |
 | `CORS_ORIGINS` | — | origens extras permitidas, separadas por vírgula |
 
-CORS (`src/config/cors.ts`): em produção, libera `https://comentou.app.br`,
-`https://www.comentou.app.br`, `https://comentou-front.vercel.app`, previews `https://comentou-*.vercel.app` e `CORS_ORIGINS`
+CORS (`src/config/cors.ts`): em produção, libera `https://dmgo.com.br`,
+`https://www.dmgo.com.br`, `https://dmgo-front.vercel.app`, previews `https://dmgo-*.vercel.app` e `CORS_ORIGINS`
 (origens `localhost` são filtradas de `CORS_ORIGINS` em produção). Em desenvolvimento, qualquer
 origem é aceita.
 
@@ -51,7 +51,7 @@ O front **não** é exposto no túnel. A porta `3000` **não** é a porta da API
 
 Persistência em dev: `JWT_KEY` vem do `.env` (persistente) e assina o `state` OAuth; sem
 `TOKEN_ENCRYPTION_KEY`, a chave AES-256-GCM dos tokens é derivada de `JWT_KEY` (trocar `JWT_KEY`
-invalida `state`/tokens derivados). Sessão do usuário = JWT no `localStorage` (`comentou.auth`) +
+invalida `state`/tokens derivados). Sessão do usuário = JWT no `localStorage` (`dmgo.auth`) +
 usuário no MongoDB; sessão OAuth pendente em `tb_oauthSessions` (TTL, tokens criptografados);
 contas/tokens em `tb_socialAccounts`; eventos/mapeamentos Cakto em
 `tb_caktoEvents`/`tb_caktoMappings`. Reiniciar gateway/API ou mudar a URL efêmera do
@@ -62,7 +62,7 @@ nova URL e faça login novamente; a sessão OAuth pendente continua válida até
 
 | Variável | Padrão | Descrição |
 | --- | --- | --- |
-| `MONGO_URI` | — | URI completa MongoDB/Atlas (ex.: `mongodb://127.0.0.1:27017/comentou`); se ausente, usa o formato abaixo |
+| `MONGO_URI` | — | URI completa MongoDB/Atlas (ex.: `mongodb://127.0.0.1:27017/dmgo`); se ausente, usa o formato abaixo |
 | `MONGO_USER` / `MONGO_PASSWORD` / `MONGO_URL` | — | alternativa no formato Atlas (`mongodb+srv://user:pass@url/banco`) |
 | `MONGO_ENVIRONMENT` | `comentou` | nome do banco no formato Atlas |
 
@@ -77,7 +77,7 @@ das rotas.
 | `META_APP_ID` | — | App ID do app da Meta; **obrigatório para habilitar o OAuth** (sem ele o botão automático fica indisponível e só a conexão manual funciona) |
 | `META_APP_SECRET` | — | App Secret para validar `x-hub-signature-256` e trocar o `code` OAuth no servidor; **obrigatório em produção** (sem ele o webhook responde 503) e para o OAuth |
 | `META_LOGIN_CONFIG_ID` | — | Configuration ID do Facebook Login for Business / Unified Login. Quando definido, o diálogo usa `config_id` e ignora `META_OAUTH_SCOPES`. Sem ele, o OAuth usa os escopos de fallback |
-| `META_OAUTH_REDIRECT_URI` | `PUBLIC_API_URL` + `/api/v1/social-accounts/oauth/callback`; em dev, se `PUBLIC_API_URL` faltar, `http://localhost:<PORT>/api/v1/social-accounts/oauth/callback`; em `PRODUCTION` fica **vazio** se `META_OAUTH_REDIRECT_URI`/`PUBLIC_API_URL` não existirem | URL de callback do OAuth (**não é o webhook**); precisa ser **idêntica** à cadastrada no app da Meta e **HTTPS em produção** (HTTP só em localhost/127.0.0.1 em dev). Em produção defina explicitamente (ex.: `https://api.comentou.app.br/api/v1/social-accounts/oauth/callback`); sem redirect válido o OAuth fica desabilitado e nunca é gerada URL com localhost. |
+| `META_OAUTH_REDIRECT_URI` | `PUBLIC_API_URL` + `/api/v1/social-accounts/oauth/callback`; em dev, se `PUBLIC_API_URL` faltar, `http://localhost:<PORT>/api/v1/social-accounts/oauth/callback`; em `PRODUCTION` fica **vazio** se `META_OAUTH_REDIRECT_URI`/`PUBLIC_API_URL` não existirem | URL de callback do OAuth (**não é o webhook**); precisa ser **idêntica** à cadastrada no app da Meta e **HTTPS em produção** (HTTP só em localhost/127.0.0.1 em dev). Em produção defina explicitamente (ex.: `https://api.dmgo.com.br/api/v1/social-accounts/oauth/callback`); sem redirect válido o OAuth fica desabilitado e nunca é gerada URL com localhost. |
 | `META_OAUTH_SCOPES` | `pages_show_list,pages_read_engagement,pages_manage_engagement,pages_messaging,instagram_basic,instagram_manage_comments,instagram_manage_messages,business_management` | escopos usados quando não há `META_LOGIN_CONFIG_ID` |
 | `META_OAUTH_STATE_TTL_MS` | `600000` (10 min) | validade do `state` assinado do OAuth (HMAC-SHA256) |
 | `META_OAUTH_SESSION_TTL_MS` | `900000` (15 min) | validade da sessão temporária de seleção de contas (`tb_oauthSessions`, índice TTL) |
@@ -89,11 +89,11 @@ das rotas.
 
 **URLs da Meta** — todas derivam de `PUBLIC_API_URL` (sem aliases):
 
-| Uso | Caminho na API | Exemplo com `PUBLIC_API_URL=https://api.comentou.app.br` |
+| Uso | Caminho na API | Exemplo com `PUBLIC_API_URL=https://api.dmgo.com.br` |
 | --- | --- | --- |
-| Callback OAuth | `/api/v1/social-accounts/oauth/callback` | `https://api.comentou.app.br/api/v1/social-accounts/oauth/callback` |
-| Webhook Meta | `/api/v1/social-accounts/webhooks/meta` | `https://api.comentou.app.br/api/v1/social-accounts/webhooks/meta` |
-| Webhook Cakto | `/api/v1/payments/webhooks/cakto` | `https://api.comentou.app.br/api/v1/payments/webhooks/cakto` |
+| Callback OAuth | `/api/v1/social-accounts/oauth/callback` | `https://api.dmgo.com.br/api/v1/social-accounts/oauth/callback` |
+| Webhook Meta | `/api/v1/social-accounts/webhooks/meta` | `https://api.dmgo.com.br/api/v1/social-accounts/webhooks/meta` |
+| Webhook Cakto | `/api/v1/payments/webhooks/cakto` | `https://api.dmgo.com.br/api/v1/payments/webhooks/cakto` |
 
 OAuth oficial da Meta: passo a passo do app (casos de uso, `config_id`, redirect URI, webhook,
 App Review) em [`META_OAUTH.md`](META_OAUTH.md). `GET /api/v1/social-accounts/oauth/status`
@@ -119,11 +119,18 @@ Gerar chave: `node -e "console.log(require('crypto').randomBytes(32).toString('h
 | `QUEUE_CYCLE_MS` | `200` | pausa entre lotes com itens |
 | `QUEUE_MAX_ATTEMPTS` | `3` | tentativas por item |
 | `QUEUE_LOCK_TIMEOUT_MS` | `300000` | tempo para considerar item travado |
-| `QUEUE_WORKER_ENABLED` | `true` | liga o worker contínuo em servidor fixo |
-| `CRON_SECRET` | — | segredo do Vercel Cron (`Authorization: Bearer`); aceito em `/queue/cron`, `/notifications/weekly-cron` e `/plan/expire-cron` (header apenas, sem query string) |
+| `QUEUE_WORKER_ENABLED` | `true` | liga o worker contínuo em servidor fixo (fila de comentários e fila de disparos em lote) |
+| `BROADCAST_BATCH_SIZE` | `100` | destinatários por lote de disparo (faixa 1..100) |
+| `BROADCAST_INTERVAL_MINUTES` | `15` | intervalo entre lotes de disparo, em minutos |
+| `BROADCAST_SEND_DELAY_MS` | `500` | pausa entre DMs dentro do lote (faixa 0..5000 ms) |
+| `BROADCAST_MAX_RECIPIENTS` | `10000` | limite de destinatários por campanha |
+| `BROADCAST_WORKER_IDLE_MS` | `15000` | pausa do worker de disparos quando não há job vencido |
+| `BROADCAST_MAX_ATTEMPTS` | `3` | tentativas por lote (job) em erro inesperado |
+| `BROADCAST_LOCK_TIMEOUT_MS` | `600000` | tempo para recuperar job/destinatário preso em `PROCESSING` |
+| `CRON_SECRET` | — | segredo do Vercel Cron (`Authorization: Bearer`); aceito em `/queue/cron`, `/broadcasts/cron`, `/notifications/weekly-cron` e `/plan/expire-cron` (header apenas, sem query string) |
 | `PAYMENT_WEBHOOK_SECRET` | — | segredo alternativo **apenas das rotinas agendadas** (`/queue/cron` via `x-webhook-secret`/`secret` no corpo, `/notifications/weekly-cron` e `/plan/expire-cron`). Não é usado pelo webhook Cakto. |
 | `SHORT_DOMAIN` | `PUBLIC_API_URL` ou `http://localhost:<PORT>` | domínio dos links `/r/:slug` |
-| `CLICK_IP_SALT` | `JWT_KEY` ou `comentou-dev-salt` | sal do hash de IP nos cliques |
+| `CLICK_IP_SALT` | `JWT_KEY` ou `dmgo-dev-salt` | sal do hash de IP nos cliques |
 | `GATEWAY_PORT` | `3000` (exemplo; opcional) | porta do gateway local de desenvolvimento (`npm run dev:gateway`). Não altera `PORT` da API. |
 | `API_TARGET` / `FRONT_TARGET` | `http://localhost:2222` / `http://localhost:5173` | destinos do gateway dev para `/api*` e demais paths |
 
@@ -158,7 +165,7 @@ Detalhes completos (HMAC, payload, allowlist, mapeamento, admin API) em
 | `ADMIN_EMAILS` | `pedroorf@gmail.com` | e-mails promovidos a admin; o dono recebe `pro` + `manualAccess` |
 | `ADMIN_STRICT` | `false` | `true` rebaixa qualquer admin fora de `ADMIN_EMAILS` |
 | `ADMIN_NOTIFY_EMAIL` | `SUPPORT_EMAIL` | destino de alertas administrativos |
-| `SUPPORT_EMAIL` | `contato@comentou.app.br` | e-mail de suporte exibido |
+| `SUPPORT_EMAIL` | `contato@dmgo.com.br` | e-mail de suporte exibido |
 
 ## 7. E-mail transacional
 
@@ -166,7 +173,7 @@ Detalhes completos (HMAC, payload, allowlist, mapeamento, admin API) em
 | --- | --- | --- |
 | `EMAIL_PROVIDER` | vazio (ou `smtp`) | `resend` usa a API do Resend; vazio/`smtp` usa SMTP; sem nenhum, modo console |
 | `RESEND_API_KEY` | — | chave do Resend |
-| `EMAIL_FROM` | `Comentou <no-reply@comentou.app.br>` | remetente |
+| `EMAIL_FROM` | `DMGo <no-reply@dmgo.com.br>` | remetente |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` | — / `587` / `port===465` | servidor SMTP |
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | — | credenciais SMTP |
 | `SMTP_FROM` | `EMAIL_FROM` | remetente SMTP |
@@ -175,8 +182,8 @@ Sem provedor configurado em desenvolvimento, links de confirmação/recuperaçã
 console e devolvidos em campos `dev*` da resposta. Em produção, o cadastro é recusado se não
 houver provedor configurado (`isEmailConfigured`).
 
-Identidade dos e-mails: marca **Comentou**, cores `#d91a70`, `#7c3aed` e `#f97316`, remetente
-`no-reply@comentou.app.br`, suporte `contato@comentou.app.br`.
+Identidade dos e-mails: marca **DMGo**, cores `#0d9488` (teal), `#2563eb` (azul) e `#f59e0b`
+(âmbar), remetente `no-reply@dmgo.com.br`, suporte `contato@dmgo.com.br`.
 
 ## 8. Exemplo mínimo de `.env` local
 
@@ -184,7 +191,7 @@ Identidade dos e-mails: marca **Comentou**, cores `#d91a70`, `#7c3aed` e `#f9731
 ENVIRONMENT=DEVELOP
 PORT=2222
 JWT_KEY=dev-secret-persistente
-MONGO_URI=mongodb://127.0.0.1:27017/comentou
+MONGO_URI=mongodb://127.0.0.1:27017/dmgo
 FRONT_URL=http://localhost:5173
 # Em dev com túnel cloudflared apontando para o gateway (npm run dev:gateway):
 # PUBLIC_API_URL=https://xxxx.trycloudflare.com
@@ -200,12 +207,12 @@ QUEUE_WORKER_ENABLED=true
 - [ ] `PUBLIC_API_URL` público HTTPS (sem barra final)
 - [ ] `META_APP_ID`, `META_APP_SECRET` e `META_WEBHOOK_VERIFY_TOKEN`
 - [ ] `META_OAUTH_REDIRECT_URI` explícito e **HTTPS** (`https://<API>/api/v1/social-accounts/oauth/callback`), idêntico ao app da Meta (sem ele e sem `PUBLIC_API_URL` o OAuth fica desabilitado em produção)
-- [ ] Front e API no mesmo site (ex.: `comentou.app.br` + `api.comentou.app.br`) para o cookie `SameSite=Lax` do OAuth; CORS com `credentials: true` e front com `credentials: 'include'` (já no código)
+- [ ] Front e API no mesmo site (ex.: `dmgo.com.br` + `api.dmgo.com.br`) para o cookie `SameSite=Lax` do OAuth; CORS com `credentials: true` e front com `credentials: 'include'` (já no código)
 - [ ] `META_LOGIN_CONFIG_ID` do Login for Business (ou `META_OAUTH_SCOPES` revisados)
 - [ ] `CAKTO_WEBHOOK_SECRET` configurado e URL do webhook cadastrada no painel da Cakto (em `PRODUCTION` o fallback body secret já fica desligado por padrão; use `CAKTO_ALLOW_BODY_SECRET=true` apenas se necessário)
 - [ ] Mapeamentos produto/oferta → plano (`criador`/`pro`/`agencia`) cadastrados no admin
 - [ ] `CRON_SECRET` (e, se usar `PAYMENT_WEBHOOK_SECRET` para crons, defina-o também)
-- [ ] `FRONT_URL=https://comentou.app.br` (nunca localhost)
+- [ ] `FRONT_URL=https://dmgo.com.br` (nunca localhost)
 - [ ] `SHORT_DOMAIN` público apontando para a API/domínio curto
 - [ ] Provedor de e-mail configurado (Resend ou SMTP)
 - [ ] `CLICK_IP_SALT` próprio

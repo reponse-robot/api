@@ -6,7 +6,7 @@ import crypto from 'node:crypto'
  * fica em cookie HttpOnly restrito ao caminho do OAuth e é comparado com o
  * nonce assinado do state no callback; o callback sempre o apaga.
  */
-export const OAUTH_NONCE_COOKIE = 'comentou_oauth_nonce'
+export const OAUTH_NONCE_COOKIE = 'dmgo_oauth_nonce'
 export const OAUTH_COOKIE_PATH = '/api/v1/social-accounts/oauth'
 
 export interface OAuthCookieOptions {

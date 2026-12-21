@@ -87,6 +87,7 @@ export default class DashboardController {
         planName: access.planName,
         isPaid: access.isPaid,
         isAdmin: access.isAdmin,
+        isGift: access.isGift,
         expired: access.expired,
         source: access.source,
         subscriptionStatus: access.subscriptionStatus,

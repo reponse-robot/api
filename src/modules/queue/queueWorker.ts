@@ -238,12 +238,15 @@ async function processSingleItem(item: IWebhookQueue): Promise<void> {
   let consumedNow = false
   if (!alreadyCharged) {
     const access = await getPlanAccess(account.userId)
-    const reserved = await consumeMonthlyAction(account.userId, access.monthlyQuota)
-    if (!reserved) {
-      await recordInteractionLog({ ...baseLog, status: 'SKIPPED_QUOTA' })
-      return
+    // Admin não entra na cota (acesso administrativo é ilimitado).
+    if (!access.isAdmin) {
+      const reserved = await consumeMonthlyAction(account.userId, access.monthlyQuota)
+      if (!reserved) {
+        await recordInteractionLog({ ...baseLog, status: 'SKIPPED_QUOTA' })
+        return
+      }
+      consumedNow = true
     }
-    consumedNow = true
   }
 
   const tokenAccount: MetaAccountToken = {

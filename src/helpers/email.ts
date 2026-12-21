@@ -1,11 +1,11 @@
 import nodemailer from 'nodemailer'
 import { env, isProduction } from '../config/env.ts'
 
-const BRAND = '#d91a70'
-const BRAND_VIOLET = '#7c3aed'
-const BRAND_ORANGE = '#f97316'
-const INK = '#1a1324'
-const MUTED = '#6b6478'
+const BRAND = '#0d9488'
+const BRAND_VIOLET = '#2563eb'
+const BRAND_ORANGE = '#f59e0b'
+const INK = '#0a1b2e'
+const MUTED = '#5b7184'
 
 function supportEmail(): string {
   return env.SUPPORT_EMAIL
@@ -81,16 +81,16 @@ async function deliverHtml(
   return { delivered: true }
 }
 
-/** Moldura visual comum dos e-mails transacionais do Comentou. */
+/** Moldura visual comum dos e-mails transacionais do DMGo. */
 function brandedEmailHtml(bodyHtml: string): string {
   return `
-  <div style="margin:0;padding:0;background:#fbf6fb;font-family:Inter,'Segoe UI',Helvetica,Arial,sans-serif">
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fbf6fb;padding:32px 12px">
+  <div style="margin:0;padding:0;background:#f2f8fb;font-family:Inter,'Segoe UI',Helvetica,Arial,sans-serif">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f2f8fb;padding:32px 12px">
       <tr><td align="center">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #f1dcec">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #d6e8ef">
           <tr>
             <td style="background:linear-gradient(120deg,${BRAND_VIOLET} 0%,${BRAND} 58%,${BRAND_ORANGE} 100%);padding:24px 32px">
-              <span style="color:#ffffff;font-size:22px;font-weight:800;letter-spacing:.3px">Comentou</span>
+              <span style="color:#ffffff;font-size:22px;font-weight:800;letter-spacing:.3px">DMGo</span>
               <span style="color:rgba(255,255,255,.9);font-size:12px;display:block;margin-top:2px">Comentou, chegou na DM.</span>
             </td>
           </tr>
@@ -100,8 +100,8 @@ function brandedEmailHtml(bodyHtml: string): string {
             </td>
           </tr>
           <tr>
-            <td style="padding:20px 32px;border-top:1px solid #f4e8f1;color:${MUTED};font-size:12px;line-height:18px">
-              Comentou · comentou.app.br<br>Este é um e-mail automático — não é necessário responder.
+            <td style="padding:20px 32px;border-top:1px solid #e0eef4;color:${MUTED};font-size:12px;line-height:18px">
+              DMGo · dmgo.com.br<br>Este é um e-mail automático — não é necessário responder.
             </td>
           </tr>
         </table>
@@ -117,8 +117,8 @@ function actionButton(url: string, label: string): string {
 export function buildPasswordResetEmailHtml(name: string, url: string): string {
   return brandedEmailHtml(`
     <h1 style="font-size:22px;margin:0 0 12px">Redefinir sua senha</h1>
-    <p style="margin:0 0 16px;color:#4b4358">
-      Olá, ${escapeHtml(name)}. Recebemos um pedido para redefinir a senha da sua conta no Comentou.
+    <p style="margin:0 0 16px;color:#3f5568">
+      Olá, ${escapeHtml(name)}. Recebemos um pedido para redefinir a senha da sua conta no DMGo.
       O link abaixo vale por 1 hora e só pode ser usado uma vez.
     </p>
     <p style="margin:28px 0 16px">${actionButton(url, 'Redefinir senha')}</p>
@@ -134,8 +134,8 @@ export function buildPasswordResetEmailHtml(name: string, url: string): string {
 export function buildEmailVerificationEmailHtml(name: string, url: string): string {
   return brandedEmailHtml(`
     <h1 style="font-size:22px;margin:0 0 12px">Confirme seu e-mail</h1>
-    <p style="margin:0 0 16px;color:#4b4358">
-      Olá, ${escapeHtml(name)}. Falta pouco para ativar sua conta no Comentou e começar a
+    <p style="margin:0 0 16px;color:#3f5568">
+      Olá, ${escapeHtml(name)}. Falta pouco para ativar sua conta no DMGo e começar a
       transformar comentários em DMs. Clique no botão abaixo para confirmar seu e-mail.
       O link vale por 30 minutos e só pode ser usado uma vez.
     </p>
@@ -171,11 +171,11 @@ export function buildAccessCredentialsEmailHtml(input: {
   return brandedEmailHtml(`
     <p style="margin:0 0 16px">Olá${name ? `, ${name}` : ''}!</p>
     <p style="margin:0 0 16px">
-      Sua conta no <strong>Comentou ${planLabel}</strong> já está ativa e você pode começar
+      Sua conta no <strong>DMGo ${planLabel}</strong> já está ativa e você pode começar
       a responder comentários no automático agora.
     </p>
     <p style="margin:0 0 16px">Use os dados abaixo para entrar:</p>
-    <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 16px;background:#fbf6fb;border:1px solid #f1dcec;border-radius:10px;width:100%">
+    <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 16px;background:#f2f8fb;border:1px solid #d6e8ef;border-radius:10px;width:100%">
       <tr>
         <td style="padding:16px">
           <p style="margin:0 0 8px"><strong>E-mail:</strong> ${email}</p>
@@ -196,10 +196,10 @@ export function buildAccessCredentialsEmailHtml(input: {
     </p>
     <p style="margin:0 0 24px">
       <a href="${loginUrl}" style="display:inline-block;background:${BRAND};color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 24px;border-radius:10px">
-        Entrar no Comentou
+        Entrar no DMGo
       </a>
       <span style="display:block;margin-top:8px;color:${MUTED};font-size:12px">
-        Acesse em comentou.app.br
+        Acesse em dmgo.com.br
       </span>
     </p>
     <p style="margin:0;color:${MUTED};font-size:13px">
@@ -226,17 +226,17 @@ export function buildWeeklySummaryEmailHtml(input: {
 }): string {
   const dashboardUrl = `${input.appUrl.replace(/\/$/, '')}/`
   const topLine = input.topAutomation
-    ? `<p style="margin:0 0 12px;color:#4b4358">Sua automação que mais trabalhou foi <strong>${escapeHtml(input.topAutomation.name)}</strong>, com ${input.topAutomation.count} interação(ões).</p>`
+    ? `<p style="margin:0 0 12px;color:#3f5568">Sua automação que mais trabalhou foi <strong>${escapeHtml(input.topAutomation.name)}</strong>, com ${input.topAutomation.count} interação(ões).</p>`
     : ''
   return brandedEmailHtml(`
-    <h1 style="font-size:20px;margin:0 0 12px">Sua semana no Comentou</h1>
+    <h1 style="font-size:20px;margin:0 0 12px">Sua semana no DMGo</h1>
     <p style="margin:0 0 16px">Olá, ${escapeHtml(input.name)}.</p>
-    <p style="margin:0 0 12px;color:#4b4358">
+    <p style="margin:0 0 12px;color:#3f5568">
       Nesta semana suas automações enviaram <strong>${input.weekInteractions} resposta(s)/DM(s)</strong>
       e seus links receberam <strong>${input.weekClicks} clique(s)</strong>.
     </p>
     ${topLine}
-    <p style="margin:0 0 16px;color:#4b4358">
+    <p style="margin:0 0 16px;color:#3f5568">
       Você já usou <strong>${input.quotaPercent.toFixed(0)}%</strong> da sua cota mensal
       (${input.quotaUsed} de ${input.quotaTotal} DMs).
     </p>
@@ -254,7 +254,7 @@ export async function sendWeeklySummaryEmail(
 ): Promise<{ delivered: boolean }> {
   return deliverHtml(
     to,
-    'Sua semana no Comentou',
+    'Sua semana no DMGo',
     buildWeeklySummaryEmailHtml({ ...input, name }),
     `[resumo semanal] ${to}`,
   )
@@ -267,7 +267,7 @@ export async function sendPasswordResetEmail(
 ): Promise<{ delivered: boolean }> {
   return deliverHtml(
     to,
-    'Redefinição de senha — Comentou',
+    'Redefinição de senha — DMGo',
     buildPasswordResetEmailHtml(name, resetUrl),
     `[recuperação de senha] ${to} -> ${resetUrl}`,
   )
@@ -280,7 +280,7 @@ export async function sendEmailVerificationEmail(
 ): Promise<{ delivered: boolean }> {
   return deliverHtml(
     to,
-    'Confirme seu e-mail — Comentou',
+    'Confirme seu e-mail — DMGo',
     buildEmailVerificationEmailHtml(name, verificationUrl),
     `[confirmação de e-mail] ${to} -> ${verificationUrl}`,
   )
@@ -290,13 +290,13 @@ function adminEventHtml(kind: string, fields: Array<[string, string]>): string {
   const rows = fields
     .map(
       ([k, v]) =>
-        `<tr><td style="padding:6px 12px;color:${MUTED};font-size:13px;border-bottom:1px solid #f4e8f1">${escapeHtml(k)}</td><td style="padding:6px 12px;font-size:13px;border-bottom:1px solid #f4e8f1"><strong>${escapeHtml(v)}</strong></td></tr>`,
+        `<tr><td style="padding:6px 12px;color:${MUTED};font-size:13px;border-bottom:1px solid #e0eef4">${escapeHtml(k)}</td><td style="padding:6px 12px;font-size:13px;border-bottom:1px solid #e0eef4"><strong>${escapeHtml(v)}</strong></td></tr>`,
     )
     .join('')
   return brandedEmailHtml(`
     <h1 style="font-size:20px;margin:0 0 12px">${escapeHtml(kind)}</h1>
-    <p style="margin:0 0 16px;color:#4b4358">Notificação interna do sistema.</p>
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fbf6fb;border:1px solid #f1dcec;border-radius:10px">${rows}</table>
+    <p style="margin:0 0 16px;color:#3f5568">Notificação interna do sistema.</p>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f2f8fb;border:1px solid #d6e8ef;border-radius:10px">${rows}</table>
   `)
 }
 
@@ -307,7 +307,7 @@ export async function sendAdminEventEmail(
   const stamp = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })
   return deliverHtml(
     supportEmail(),
-    `Comentou — ${kind}`,
+    `DMGo — ${kind}`,
     adminEventHtml(kind, [...fields, ['Quando', stamp]]),
     `[admin] ${kind}: e-mail não enviado (sem provedor configurado)`,
   )
@@ -333,7 +333,7 @@ export async function sendAccessCredentialsEmail(
 ): Promise<{ delivered: boolean }> {
   return deliverHtml(
     to,
-    `Sua conta no Comentou — dados de acesso (${planLabel})`,
+    `Sua conta no DMGo — dados de acesso (${planLabel})`,
     buildAccessCredentialsEmailHtml({ name, email: to, password, loginUrl, planLabel }),
     `[dados de acesso] ${to} -> e-mail não enviado (sem provedor configurado)`,
   )

@@ -21,7 +21,7 @@ export interface ICaktoMapping {
   updatedAt: Date
 }
 
-// Catálogo local de mapeamento produto/oferta Cakto → plano do Comentou.
+// Catálogo local de mapeamento produto/oferta Cakto → plano do DMGo.
 // Índice único por (kind, externalId). Na resolução, `offer` tem prioridade
 // sobre `product`; sem mapeamento ativo o evento fica FAILED (unmapped-product).
 const tb_caktoMappings = mongoose.model<ICaktoMapping>(

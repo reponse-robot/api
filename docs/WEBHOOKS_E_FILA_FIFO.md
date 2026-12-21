@@ -1,4 +1,4 @@
-# Webhooks e fila FIFO — Comentou (API)
+# Webhooks e fila FIFO — DMGo (API)
 
 Este documento cobre os dois fluxos de webhook da API:
 

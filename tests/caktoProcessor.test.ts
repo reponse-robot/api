@@ -215,7 +215,7 @@ class MemoryHarness {
           const provisionalPassword = 'SenhaTemp#123'
           const user = this.seedUser({
             id,
-            name: input.name || input.email.split('@')[0] || 'Cliente Comentou',
+            name: input.name || input.email.split('@')[0] || 'Cliente DMGo',
             email: input.email,
             plan: input.plan,
             type: 'user',

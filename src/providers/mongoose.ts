@@ -6,7 +6,7 @@ function buildUri(): string {
 
   if (!env.MONGO_USER || !env.MONGO_PASSWORD || !env.MONGO_URL) {
     throw new Error(
-      'MongoDB não configurado. Defina MONGO_URI (ex.: mongodb://localhost:27017/comentou) ' +
+      'MongoDB não configurado. Defina MONGO_URI (ex.: mongodb://localhost:27017/dmgo) ' +
         'ou MONGO_USER, MONGO_PASSWORD e MONGO_URL.',
     )
   }

@@ -23,7 +23,7 @@ let planMigrationDone = false
  * - `plus` e `basic` (nomes antigos) viram `criador`;
  * - migra `entitlements.exportData` para o mapa `resources`;
  * - move contas antigas para o código novo;
- * - aplica a matriz de recursos/quotas do Comentou uma vez por versão.
+ * - aplica a matriz de recursos/quotas do DMGo uma vez por versão.
  */
 export async function migratePlanCatalog(): Promise<void> {
   if (planMigrationDone) return
@@ -139,7 +139,7 @@ async function applyPlanAccessMatrix(): Promise<void> {
 }
 
 /**
- * Catálogo inicial do Comentou. Só insere serviços quando a coleção está
+ * Catálogo inicial do DMGo. Só insere serviços quando a coleção está
  * vazia, então nada é sobrescrito depois que o admin edita os itens.
  */
 export async function ensureCatalogSeed(): Promise<void> {
@@ -166,7 +166,7 @@ export async function ensureCatalogSeed(): Promise<void> {
         position: 0,
       },
       {
-        slug: 'setup-acompanhado-comentou',
+        slug: 'setup-acompanhado-dmgo',
         type: 'orientation',
         title: 'Setup acompanhado (60 min)',
         summary: 'Uma sessão ao vivo para conectar suas contas e montar as primeiras automações.',

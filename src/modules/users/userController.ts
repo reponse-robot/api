@@ -9,10 +9,13 @@ import tb_automationRules from '../../domains/schemas/tb_automationRules.ts'
 import tb_shortLinks from '../../domains/schemas/tb_shortLinks.ts'
 import tb_linkClicks from '../../domains/schemas/tb_linkClicks.ts'
 import tb_interactionLogs from '../../domains/schemas/tb_interactionLogs.ts'
+import tb_broadcasts from '../../domains/schemas/tb_broadcasts.ts'
+import tb_broadcastRecipients from '../../domains/schemas/tb_broadcastRecipients.ts'
+import tb_broadcastQueue from '../../domains/schemas/tb_broadcastQueue.ts'
 import tb_usagePeriods from '../../domains/schemas/tb_usagePeriods.ts'
 import { authUserId, bool, isEmail, sendData, sendError, str } from '../../helpers/http.ts'
 import { toPublicUser } from '../auth/authService.ts'
-import { normalizePlanCode, planLabel } from '../../constants/planAccess.ts'
+import { isPaidPlan, normalizePlanCode, planLabel } from '../../constants/planAccess.ts'
 import { isEmailConfigured, notifyAdmin, sendAccessCredentialsEmail } from '../../helpers/email.ts'
 import { generatePassword } from '../../helpers/password.ts'
 import { env } from '../../config/env.ts'
@@ -28,6 +31,9 @@ interface UserRecord {
   status?: 'active' | 'inactive' | 'blocked'
   emailVerified?: boolean
   plan?: string
+  manualAccess?: boolean
+  planSource?: string
+  planUpdatedAt?: Date
   weeklyEmailEnabled?: boolean
   createdAt: Date
 }
@@ -89,6 +95,8 @@ function toAdminUser(user: UserRecord) {
     ...toPublicUser(user),
     status: user.status === 'blocked' ? 'blocked' : user.status === 'inactive' ? 'inactive' : 'active',
     emailVerified: user.emailVerified !== false,
+    // Gift / cortesia: plano liberado manualmente pelo admin, sem assinatura.
+    manualAccess: user.manualAccess === true,
     createdAt: user.createdAt,
   }
 }
@@ -155,6 +163,9 @@ export default class UserController {
       tb_shortLinks.deleteMany({ userId }),
       tb_linkClicks.deleteMany({ userId }),
       tb_interactionLogs.deleteMany({ userId }),
+      tb_broadcasts.deleteMany({ userId }),
+      tb_broadcastRecipients.deleteMany({ userId }),
+      tb_broadcastQueue.deleteMany({ userId }),
       tb_usagePeriods.deleteMany({ userId }),
       tb_subscriptions.deleteMany({ userId }),
       tb_orders.deleteMany({ userId }),
@@ -278,6 +289,9 @@ export default class UserController {
     if (existing) return sendError(res, 409, 'Já existe uma conta com este e-mail.')
 
     // Sem senha informada pelo admin, gera uma senha forte aleatória.
+    // Por padrão o plano atribuído pelo admin é um Gift (cortesia, não expira);
+    // `gift: false` cria um usuário que precisará de assinatura paga para acessar.
+    const gift = plan !== 'free' && bool(req.body['gift'], true)
     const generated = !providedPassword
     const password = providedPassword || generatePassword(14)
     const passwordHash = await bcrypt.hash(password, 10)
@@ -289,7 +303,7 @@ export default class UserController {
       status,
       plan,
       emailVerified: true,
-      manualAccess: plan !== 'free',
+      manualAccess: gift,
       planSource: 'admin',
       planUpdatedAt: new Date(),
     })
@@ -364,6 +378,16 @@ export default class UserController {
       const plan = normalizePlanCode(str(req.body['plan']))
       if (!(await planExists(plan))) return sendError(res, 400, 'Informe um plano válido.')
       const previousPlan = normalizePlanCode(String(found.plan ?? 'free'))
+      const planChanged = plan !== previousPlan
+      const previousGift = found.manualAccess === true
+      // Gift (cortesia): explícito em `gift`; se omitido, preserva o status
+      // atual ao editar o mesmo plano e marca como Gift ao trocar de plano.
+      const giftRequested = 'gift' in req.body
+        ? bool(req.body['gift'], false)
+        : planChanged
+          ? plan !== 'free'
+          : previousGift
+      const manualAccess = plan !== 'free' && giftRequested
       const change = classifyPlanChange(previousPlan, plan)
       if (change) {
         notifyAdmin(change, [
@@ -371,13 +395,20 @@ export default class UserController {
           ['E-mail', String(found.email ?? '')],
           ['Plano anterior', planLabel(previousPlan)],
           ['Plano atual', planLabel(plan)],
+          ['Gift (cortesia)', manualAccess ? 'sim' : 'não'],
           ['Origem', 'painel admin (update)'],
         ])
       }
       patch['plan'] = plan
-      patch['manualAccess'] = plan !== 'free'
+      patch['manualAccess'] = manualAccess
       patch['planSource'] = 'admin'
       patch['planUpdatedAt'] = new Date()
+    } else if ('gift' in req.body) {
+      const previousPlan = normalizePlanCode(String(found.plan ?? 'free'))
+      const manualAccess = previousPlan !== 'free' && bool(req.body['gift'], false)
+      patch['manualAccess'] = manualAccess
+      patch['planUpdatedAt'] = new Date()
+      if (manualAccess) patch['planSource'] = 'admin'
     }
 
     if ('type' in req.body) {
@@ -501,7 +532,17 @@ export default class UserController {
     if (!(await planExists(plan))) return sendError(res, 400, 'Informe um plano válido.')
 
     const before = await tb_users.findOne({ id: userId }).lean()
-    const previousPlan = normalizePlanCode(String(before?.plan ?? 'free'))
+    if (!before) return sendError(res, 404, 'Usuário não encontrado.')
+    const previousPlan = normalizePlanCode(String(before.plan ?? 'free'))
+    const planChanged = plan !== previousPlan
+    const beforeGift = before.manualAccess === true
+    const beforeNoPlan = !isPaidPlan(previousPlan)
+    // Gift (cortesia): explícito em `gift`; se omitido, preserva o Gift atual e
+    // concede como Gift ao atribuir um plano pago a quem estava sem plano.
+    // Trocar o tier de um assinante pagante NÃO o transforma em Gift.
+    const gift = 'gift' in req.body
+      ? plan !== 'free' && bool(req.body['gift'], false)
+      : plan !== 'free' && (beforeGift || (planChanged && beforeNoPlan))
 
     const updated = await tb_users
       .findOneAndUpdate(
@@ -509,7 +550,7 @@ export default class UserController {
         {
           $set: {
             plan,
-            manualAccess: plan !== 'free',
+            manualAccess: gift,
             planSource: 'admin',
             planUpdatedAt: new Date(),
           },

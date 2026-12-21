@@ -31,6 +31,8 @@ export interface PlanAccess {
   planName: string | null
   isPaid: boolean
   isAdmin: boolean
+  /** Plano concedido como cortesia (Gift) pelo admin: não expira e não é revogado por estorno. */
+  isGift: boolean
   /** Assinatura paga vencida/ausente: sem acesso até regularizar/renovar. */
   expired: boolean
   resources: PlanResources
@@ -94,6 +96,7 @@ export async function getPlanAccess(userId: string): Promise<PlanAccess> {
       planName: 'Sem plano',
       isPaid: false,
       isAdmin: false,
+      isGift: false,
       expired: false,
       resources,
       canExport: false,
@@ -148,25 +151,30 @@ export async function getPlanAccess(userId: string): Promise<PlanAccess> {
   }
 
   if (isAdmin) {
+    // Admin nunca paga e tem TODOS os recursos liberados (inclui exportação).
     const resources = allowAll(planResources)
-    // Exportação não tem bypass: depende do recurso no plano do admin.
-    resources.exportData = planResources.exportData === true
+    // Mesmo que o admin esteja no sentinela `free` ou em plano sem cota,
+    // o acesso administrativo continua ilimitado na prática (o worker não
+    // consome cota para admin; usamos a cota do Pro como referência de UI).
+    const adminQuota = planQuota > 0 ? planQuota : defaultQuotaForPlan('pro')
+    const adminMaxAccounts = planMaxAccounts > 0 ? planMaxAccounts : defaultMaxAccountsForPlan('pro')
     return withUsage(
       {
-        plan: billingPlan,
+        plan: noPlan ? 'admin' : billingPlan,
         billingPlan,
-        planName,
+        planName: planName,
         isPaid: true,
         isAdmin: true,
+        isGift: false,
         expired: false,
         resources,
-        canExport: resources.exportData === true,
+        canExport: true,
         source: 'admin',
         subscriptionStatus: subscription?.status ?? null,
         currentPeriodEnd: subscription?.currentPeriodEnd ?? null,
-        maxSocialAccounts: planMaxAccounts,
+        maxSocialAccounts: adminMaxAccounts,
       },
-      planQuota,
+      adminQuota,
     )
   }
 
@@ -182,6 +190,7 @@ export async function getPlanAccess(userId: string): Promise<PlanAccess> {
         planName,
         isPaid: true,
         isAdmin: false,
+        isGift: manual,
         expired: false,
         resources: planResources,
         canExport: planResources.exportData === true,
@@ -203,6 +212,7 @@ export async function getPlanAccess(userId: string): Promise<PlanAccess> {
       planName: 'Sem plano',
       isPaid: false,
       isAdmin: false,
+      isGift: false,
       expired: paid,
       resources: defaultResourcesForPlan(NO_PLAN_CODE),
       canExport: false,
@@ -213,6 +223,11 @@ export async function getPlanAccess(userId: string): Promise<PlanAccess> {
     },
     0,
   )
+}
+
+/** Admin sempre entra; usuário comum precisa de plano pago ativo (ou Gift/cortesia). */
+export function hasActivePlanAccess(access: PlanAccess): boolean {
+  return access.isAdmin || (access.isPaid && access.plan !== NO_PLAN_CODE)
 }
 
 /** Período mensal vigente [início, fim) em UTC. */
@@ -285,7 +300,9 @@ export function canPlanResource(access: PlanAccess, resource: PlanResource): boo
  * proteção real contra chamadas diretas à API.
  */
 export function requirePlanResource(resource: PlanResource, options: { allowAdmin?: boolean } = {}) {
-  const allowAdmin = options.allowAdmin ?? resource !== 'exportData'
+  // Por padrão admin passa em qualquer recurso (inclui exportação), como no
+  // projeto GERENCIADOR FINANCEIRO. Pode ser restringido pontualmente.
+  const allowAdmin = options.allowAdmin ?? true
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const userId = authUserId(req)
@@ -306,6 +323,39 @@ export function requirePlanResource(resource: PlanResource, options: { allowAdmi
           `${PLAN_RESOURCE_LABELS[resource]} não está incluído no seu plano. Faça upgrade para liberar.`,
           { code: 'PLAN_RESOURCE_REQUIRED', resource },
         )
+        return
+      }
+
+      next()
+    } catch (error) {
+      next(error)
+    }
+  }
+}
+
+/**
+ * Middleware para rotas que QUALQUER plano pago ativo pode usar, mas que não
+ * devem ficar abertas para usuário sem plano / assinatura vencida (ex.:
+ * dashboard). Admin passa sempre. Responde 403 PLAN_REQUIRED no paywall.
+ */
+export function requireActivePlan() {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const userId = authUserId(req)
+      if (!userId) {
+        sendError(res, 401, 'Sessão inválida.')
+        return
+      }
+      if (req.auth?.type === 'admin') {
+        next()
+        return
+      }
+
+      const access = await getPlanAccess(userId)
+      if (!hasActivePlanAccess(access)) {
+        sendError(res, 403, 'Escolha um plano para liberar este recurso.', {
+          code: 'PLAN_REQUIRED',
+        })
         return
       }
 

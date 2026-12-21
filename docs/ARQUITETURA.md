@@ -1,6 +1,6 @@
-# Arquitetura da API — Comentou
+# Arquitetura da API — DMGo
 
-A API do Comentou é um serviço Node.js + TypeScript com **Express 5**, persistência em
+A API do DMGo é um serviço Node.js + TypeScript com **Express 5**, persistência em
 **MongoDB Atlas + Mongoose** e integração oficial com a **Meta Graph API / Webhooks**.
 O projeto foi reescrito a partir do esqueleto administrativo do Kalisto (herdado do
 `FRONT`/`API` originais), mantendo todo o escopo de gestão e trocando o domínio financeiro
@@ -40,7 +40,7 @@ API/
 │   │   ├── crypto.ts               encryptToken/decryptToken, sha256, hashIp, safeEqual
 │   │   ├── signature.ts            verificação x-hub-signature-256 da Meta
 │   │   ├── spintax.ts              resolveSpintax/renderTemplate/isValidSpintax
-│   │   └── email.ts                Resend/SMTP/console + templates Comentou
+│   │   └── email.ts                Resend/SMTP/console + templates DMGo
 │   ├── middleware/
 │   │   └── auth.middleware.ts      authMiddleware, optionalAuth, requireAdmin
 │   ├── modules/

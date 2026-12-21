@@ -4,7 +4,7 @@
 // Regras:
 //   • `offer.id` tem prioridade sobre `product.id`;
 //   • só mapeamentos ATIVOS contam;
-//   • só os 3 planos pagos do Comentou são aceitos (`criador`, `pro`, `agencia`);
+//   • só os 3 planos pagos do DMGo são aceitos (`criador`, `pro`, `agencia`);
 //   • o plano NUNCA vem do nome do produto nem do valor pago;
 //   • sem mapeamento ativo → null (fail-closed: evento FAILED, nada concedido).
 // ============================================================================

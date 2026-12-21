@@ -119,7 +119,7 @@ export interface PublicOAuthCandidate {
   metadata: Record<string, unknown>
   alreadyConnected: boolean
   existingAccountId: string | null
-  /** `false` quando a conta já pertence a outro usuário do Comentou. */
+  /** `false` quando a conta já pertence a outro usuário do DMGo. */
   available: boolean
 }
 
@@ -486,7 +486,7 @@ export default class SocialAccountOAuthController {
 
       if (plan.conflictKey) {
         await restoreSession()
-        return sendError(res, 409, 'Uma das contas selecionadas já está conectada em outra conta do Comentou.', {
+        return sendError(res, 409, 'Uma das contas selecionadas já está conectada em outra conta do DMGo.', {
           code: 'ACCOUNT_ALREADY_CONNECTED',
         })
       }
@@ -567,7 +567,7 @@ export default class SocialAccountOAuthController {
           return sendError(
             res,
             409,
-            'Uma das contas selecionadas acabou de ser conectada em outra conta do Comentou. Tente novamente.',
+            'Uma das contas selecionadas acabou de ser conectada em outra conta do DMGo. Tente novamente.',
             { code: 'ACCOUNT_ALREADY_CONNECTED' },
           )
         }
