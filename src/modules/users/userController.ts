@@ -80,6 +80,19 @@ async function planExists(plan: string): Promise<boolean> {
   return Boolean(found)
 }
 
+/**
+ * Código interno do pseudo-plano Gift no painel admin. Não existe em
+ * `tb_plans` nem no catálogo de vendas: equivale ao Pro (`pro`) com
+ * `manualAccess=true` e sem acesso administrativo (`type=user`).
+ */
+const GIFT_PLAN_CODE = 'gift'
+
+function parseAdminPlanInput(raw: unknown): { plan: string; giftPlan: boolean } {
+  const code = normalizePlanCode(str(raw))
+  if (code === GIFT_PLAN_CODE) return { plan: 'pro', giftPlan: true }
+  return { plan: code, giftPlan: false }
+}
+
 /** Ordem dos planos para classificar mudança como upgrade ou downgrade. */
 const PLAN_RANK: Record<string, number> = { free: 0, criador: 1, pro: 2, agencia: 3 }
 
@@ -91,12 +104,14 @@ function classifyPlanChange(previous: string, next: string): string | null {
 }
 
 function toAdminUser(user: UserRecord) {
+  const type = user.type ?? (user as { role?: 'user' | 'admin' }).role ?? 'user'
   return {
     ...toPublicUser(user),
     status: user.status === 'blocked' ? 'blocked' : user.status === 'inactive' ? 'inactive' : 'active',
     emailVerified: user.emailVerified !== false,
     // Gift / cortesia: plano liberado manualmente pelo admin, sem assinatura.
-    manualAccess: user.manualAccess === true,
+    // Administrador nunca é Gift (tem acesso total próprio).
+    manualAccess: type !== 'admin' && user.manualAccess === true,
     createdAt: user.createdAt,
   }
 }
@@ -271,11 +286,15 @@ export default class UserController {
     const email = str(req.body['email']).toLowerCase()
     const providedPassword = str(req.body['password'])
     const sendCredentials = bool(req.body['sendCredentials'], false)
-    const plan = normalizePlanCode(str(req.body['plan']))
+    const planInput = parseAdminPlanInput(req.body['plan'])
+    const plan = planInput.plan
+    const giftPlan = planInput.giftPlan
     const status = USER_STATUSES.includes(str(req.body['status']) as 'active' | 'inactive' | 'blocked')
       ? (str(req.body['status']) as 'active' | 'inactive' | 'blocked')
       : 'active'
-    const type = str(req.body['type']) === 'admin' ? 'admin' : 'user'
+    let type: 'user' | 'admin' = str(req.body['type']) === 'admin' ? 'admin' : 'user'
+    // Gift (Pro) nunca tem acesso administrativo.
+    if (giftPlan) type = 'user'
 
     if (name.length < 2) return sendError(res, 400, 'Informe o nome do usuário.')
     if (!isEmail(email)) return sendError(res, 400, 'Informe um e-mail válido.')
@@ -291,7 +310,7 @@ export default class UserController {
     // Sem senha informada pelo admin, gera uma senha forte aleatória.
     // Por padrão o plano atribuído pelo admin é um Gift (cortesia, não expira);
     // `gift: false` cria um usuário que precisará de assinatura paga para acessar.
-    const gift = plan !== 'free' && bool(req.body['gift'], true)
+    const gift = plan !== 'free' && (giftPlan || bool(req.body['gift'], true))
     const generated = !providedPassword
     const password = providedPassword || generatePassword(14)
     const passwordHash = await bcrypt.hash(password, 10)
@@ -303,7 +322,7 @@ export default class UserController {
       status,
       plan,
       emailVerified: true,
-      manualAccess: gift,
+      manualAccess: type !== 'admin' && gift,
       planSource: 'admin',
       planUpdatedAt: new Date(),
     })
@@ -375,18 +394,26 @@ export default class UserController {
     }
 
     if ('plan' in req.body) {
-      const plan = normalizePlanCode(str(req.body['plan']))
+      const planInput = parseAdminPlanInput(req.body['plan'])
+      const plan = planInput.plan
+      const giftPlan = planInput.giftPlan
       if (!(await planExists(plan))) return sendError(res, 400, 'Informe um plano válido.')
+      if (giftPlan && userId === req.auth?.sub) {
+        return sendError(res, 400, 'Você não pode remover o próprio acesso de administrador.')
+      }
       const previousPlan = normalizePlanCode(String(found.plan ?? 'free'))
       const planChanged = plan !== previousPlan
       const previousGift = found.manualAccess === true
-      // Gift (cortesia): explícito em `gift`; se omitido, preserva o status
-      // atual ao editar o mesmo plano e marca como Gift ao trocar de plano.
-      const giftRequested = 'gift' in req.body
-        ? bool(req.body['gift'], false)
-        : planChanged
-          ? plan !== 'free'
-          : previousGift
+      // Gift (cortesia): explícito em `gift` ou no pseudo-plano `gift`;
+      // se omitido, preserva o status atual ao editar o mesmo plano e marca
+      // como Gift ao trocar de plano.
+      const giftRequested = giftPlan
+        ? true
+        : 'gift' in req.body
+          ? bool(req.body['gift'], false)
+          : planChanged
+            ? plan !== 'free'
+            : previousGift
       const manualAccess = plan !== 'free' && giftRequested
       const change = classifyPlanChange(previousPlan, plan)
       if (change) {
@@ -403,6 +430,7 @@ export default class UserController {
       patch['manualAccess'] = manualAccess
       patch['planSource'] = 'admin'
       patch['planUpdatedAt'] = new Date()
+      if (giftPlan) patch['type'] = 'user'
     } else if ('gift' in req.body) {
       const previousPlan = normalizePlanCode(String(found.plan ?? 'free'))
       const manualAccess = previousPlan !== 'free' && bool(req.body['gift'], false)
@@ -417,12 +445,8 @@ export default class UserController {
       if (type === 'user' && userId === req.auth?.sub) {
         return sendError(res, 400, 'Você não pode remover o próprio acesso de administrador.')
       }
-      const currentType = (found as unknown as { type?: string; role?: string }).type ??
-        (found as unknown as { role?: string }).role
-      if (currentType === 'admin' && type === 'user') {
-        patch['manualAccess'] = false
-      }
-      patch['type'] = type
+      // Gift (Pro) nunca pode ter acesso administrativo.
+      patch['type'] = 'plan' in req.body && parseAdminPlanInput(req.body['plan']).giftPlan ? 'user' : type
     }
 
     if ('status' in req.body) {
@@ -430,7 +454,7 @@ export default class UserController {
       if (!USER_STATUSES.includes(status as 'active' | 'inactive' | 'blocked')) {
         return sendError(res, 400, 'Status inválido.')
       }
-      if (status === 'blocked' && userId === req.auth?.sub) {
+      if (status !== 'active' && userId === req.auth?.sub) {
         return sendError(res, 400, 'Você não pode desativar a própria conta.')
       }
       patch['status'] = status
@@ -456,15 +480,44 @@ export default class UserController {
     return sendData(res, response)
   }
 
+  static async setType(req: Request, res: Response): Promise<Response> {
+    const userId = str(req.params['userId'])
+    const type = str(req.body['type'])
+    if (!USER_TYPES.includes(type)) return sendError(res, 400, 'Tipo inválido.')
+
+    const found = await tb_users.findOne({ id: userId }).lean()
+    if (!found) return sendError(res, 404, 'Usuário não encontrado.')
+    if (type === 'user' && userId === req.auth?.sub) {
+      return sendError(res, 400, 'Você não pode remover o próprio acesso de administrador.')
+    }
+
+    const updated = await tb_users
+      .findOneAndUpdate({ id: userId }, { $set: { type } }, { new: true })
+      .lean()
+    if (!updated) return sendError(res, 404, 'Usuário não encontrado.')
+
+    notifyAdmin(type === 'admin' ? 'Usuário promovido a admin' : 'Admin rebaixado para usuário', [
+      ['Nome', String(found.name ?? '')],
+      ['E-mail', String(found.email ?? '')],
+      ['Tipo', type],
+      ['Origem', 'painel admin (setType)'],
+    ])
+
+    return sendData(res, toAdminUser(updated as unknown as UserRecord))
+  }
+
   static async setStatus(req: Request, res: Response): Promise<Response> {
     const userId = str(req.params['userId'])
     const status = str(req.body['status'])
     if (!USER_STATUSES.includes(status as 'active' | 'inactive' | 'blocked')) {
       return sendError(res, 400, 'Status inválido.')
     }
-    if (status === 'blocked' && userId === req.auth?.sub) {
+    if (status !== 'active' && userId === req.auth?.sub) {
       return sendError(res, 400, 'Você não pode desativar a própria conta.')
     }
+
+    const found = await tb_users.findOne({ id: userId }).lean()
+    if (!found) return sendError(res, 404, 'Usuário não encontrado.')
 
     const updated = await tb_users
       .findOneAndUpdate({ id: userId }, { $set: { status } }, { new: true })
@@ -527,36 +580,42 @@ export default class UserController {
 
   static async setPlan(req: Request, res: Response): Promise<Response> {
     const userId = str(req.params['userId'])
-    const plan = normalizePlanCode(str(req.body['plan']))
+    const planInput = parseAdminPlanInput(req.body['plan'])
+    const plan = planInput.plan
+    const giftPlan = planInput.giftPlan
 
     if (!(await planExists(plan))) return sendError(res, 400, 'Informe um plano válido.')
 
     const before = await tb_users.findOne({ id: userId }).lean()
     if (!before) return sendError(res, 404, 'Usuário não encontrado.')
+    if (giftPlan && userId === req.auth?.sub) {
+      return sendError(res, 400, 'Você não pode remover o próprio acesso de administrador.')
+    }
     const previousPlan = normalizePlanCode(String(before.plan ?? 'free'))
     const planChanged = plan !== previousPlan
     const beforeGift = before.manualAccess === true
     const beforeNoPlan = !isPaidPlan(previousPlan)
-    // Gift (cortesia): explícito em `gift`; se omitido, preserva o Gift atual e
-    // concede como Gift ao atribuir um plano pago a quem estava sem plano.
-    // Trocar o tier de um assinante pagante NÃO o transforma em Gift.
-    const gift = 'gift' in req.body
-      ? plan !== 'free' && bool(req.body['gift'], false)
-      : plan !== 'free' && (beforeGift || (planChanged && beforeNoPlan))
+    // Gift (cortesia): pseudo-plano `gift` (sempre Pro) ou `gift` explícito;
+    // se omitido, preserva o Gift atual e concede como Gift ao atribuir um
+    // plano pago a quem estava sem plano. Trocar o tier de um assinante pagante
+    // NÃO o transforma em Gift.
+    const gift = giftPlan
+      ? plan !== 'free'
+      : 'gift' in req.body
+        ? plan !== 'free' && bool(req.body['gift'], false)
+        : plan !== 'free' && (beforeGift || (planChanged && beforeNoPlan))
+
+    const patch: Record<string, unknown> = {
+      plan,
+      manualAccess: gift,
+      planSource: 'admin',
+      planUpdatedAt: new Date(),
+    }
+    // Gift (Pro) nunca tem acesso administrativo.
+    if (giftPlan) patch['type'] = 'user'
 
     const updated = await tb_users
-      .findOneAndUpdate(
-        { id: userId },
-        {
-          $set: {
-            plan,
-            manualAccess: gift,
-            planSource: 'admin',
-            planUpdatedAt: new Date(),
-          },
-        },
-        { new: true },
-      )
+      .findOneAndUpdate({ id: userId }, { $set: patch }, { new: true })
       .lean()
 
     if (!updated) return sendError(res, 404, 'Usuário não encontrado.')
@@ -568,10 +627,11 @@ export default class UserController {
         ['E-mail', String(updated.email ?? '')],
         ['Plano anterior', planLabel(previousPlan)],
         ['Plano atual', planLabel(plan)],
+        ['Gift (cortesia)', gift ? 'sim' : 'não'],
         ['Origem', 'painel admin (setPlan)'],
       ])
     }
 
-    return sendData(res, toPublicUser(updated as unknown as UserRecord))
+    return sendData(res, toAdminUser(updated as unknown as UserRecord))
   }
 }
