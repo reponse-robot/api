@@ -17,10 +17,10 @@ obrigatórias.
 | `FRONT_URL` / `APP_URL` | `http://localhost:5173` | URL pública do front usada em e-mails e CORS; `FRONT_URL` tem prioridade |
 | `CORS_ORIGINS` | — | origens extras permitidas, separadas por vírgula |
 
-CORS (`src/config/cors.ts`): em produção, libera `https://dmgo.com.br`,
-`https://www.dmgo.com.br`, `https://dmgo-front.vercel.app`, previews `https://dmgo-*.vercel.app` e `CORS_ORIGINS`
-(origens `localhost` são filtradas de `CORS_ORIGINS` em produção). Em desenvolvimento, qualquer
-origem é aceita.
+CORS (`src/config/cors.ts`): em produção, libera `https://app.dmgo.com.br`,
+`https://dmgo.com.br`, `https://www.dmgo.com.br`, `https://dmgo-front.vercel.app`,
+previews `https://dmgo-*.vercel.app` e `CORS_ORIGINS` (origens `localhost` são filtradas de
+`CORS_ORIGINS` em produção). Em desenvolvimento, qualquer origem é aceita.
 
 ### 1.1 Desenvolvimento com túnel (cloudflared) — somente API + gateway same-site
 
@@ -130,7 +130,7 @@ Gerar chave: `node -e "console.log(require('crypto').randomBytes(32).toString('h
 | `BROADCAST_LOCK_TIMEOUT_MS` | `600000` | tempo para recuperar job/destinatário preso em `PROCESSING` |
 | `CRON_SECRET` | — | segredo do Vercel Cron (`Authorization: Bearer`); aceito em `/queue/cron`, `/broadcasts/cron`, `/notifications/weekly-cron` e `/plan/expire-cron` (header apenas, sem query string) |
 | `PAYMENT_WEBHOOK_SECRET` | — | segredo alternativo **apenas das rotinas agendadas** (`/queue/cron` via `x-webhook-secret`/`secret` no corpo, `/notifications/weekly-cron` e `/plan/expire-cron`). Não é usado pelo webhook Cakto. |
-| `SHORT_DOMAIN` | `PUBLIC_API_URL` ou `http://localhost:<PORT>` | domínio dos links `/r/:slug` |
+| `SHORT_DOMAIN` | `PUBLIC_API_URL` ou `http://localhost:<PORT>` | domínio dos links `/r/:slug` (em produção recomenda-se `https://api.dmgo.com.br`, pois o `/r/:slug` é servido pela API) |
 | `CLICK_IP_SALT` | `JWT_KEY` ou `dmgo-dev-salt` | sal do hash de IP nos cliques |
 | `GATEWAY_PORT` | `3000` (exemplo; opcional) | porta do gateway local de desenvolvimento (`npm run dev:gateway`). Não altera `PORT` da API. |
 | `API_TARGET` / `FRONT_TARGET` | `http://localhost:2222` / `http://localhost:5173` | destinos do gateway dev para `/api*` e demais paths |
@@ -203,17 +203,19 @@ QUEUE_WORKER_ENABLED=true
 
 ## 9. Produção — checklist
 
-> Modelo pronto em **`API/.env.production.example`** (front `https://dmgo.com.br`, API
+> Modelo pronto em **`API/.env.production.example`** (front `https://app.dmgo.com.br`, API
 > `https://api.dmgo.com.br`, CORS, redirect OAuth e webhook Cakto já nos domínios de produção).
 > No front, **`FRONT/.env.production`** define `VITE_API_URL=https://api.dmgo.com.br` e os links
 > de checkout Cakto (também embutidos como padrão em `src/lib/checkout.ts`).
+> No Atlas, o banco de produção é `dmgo_prod` (`MONGO_ENVIRONMENT=dmgo_prod`); em dev local use
+> `dmgo_dev`.
 
 - [ ] `JWT_KEY` forte e exclusivo (também assina o `state` do OAuth)
 - [ ] `TOKEN_ENCRYPTION_KEY` de 32 bytes
-- [ ] `ENVIRONMENT=PRODUCTION`, `FRONT_URL=https://dmgo.com.br`, `PUBLIC_API_URL=https://api.dmgo.com.br` e `SHORT_DOMAIN=https://dmgo.com.br`
+- [ ] `ENVIRONMENT=PRODUCTION`, `FRONT_URL=https://app.dmgo.com.br`, `PUBLIC_API_URL=https://api.dmgo.com.br`, `SHORT_DOMAIN=https://api.dmgo.com.br` e `MONGO_ENVIRONMENT=dmgo_prod`
 - [ ] `META_APP_ID`, `META_APP_SECRET` e `META_WEBHOOK_VERIFY_TOKEN`
 - [ ] `META_OAUTH_REDIRECT_URI=https://api.dmgo.com.br/api/v1/social-accounts/oauth/callback`, idêntico ao app da Meta
-- [ ] Front e API no mesmo site (`dmgo.com.br` + `api.dmgo.com.br`) para o cookie `SameSite=Lax` do OAuth; CORS com `credentials: true` e front com `credentials: 'include'` (já no código)
+- [ ] Front e API no mesmo site base (`app.dmgo.com.br` + `api.dmgo.com.br`, ambos sob `dmgo.com.br`) para o cookie `SameSite=Lax` do OAuth; CORS com `credentials: true` e front com `credentials: 'include'` (já no código)
 - [ ] `META_LOGIN_CONFIG_ID` do Login for Business (ou `META_OAUTH_SCOPES` revisados)
 - [ ] `CAKTO_WEBHOOK_SECRET` configurado e webhook `https://api.dmgo.com.br/api/v1/payments/webhooks/cakto` cadastrado no painel da Cakto (em `PRODUCTION` o fallback body secret já fica desligado por padrão; use `CAKTO_ALLOW_BODY_SECRET=true` apenas se necessário)
 - [ ] Mapeamentos produto/oferta → plano (`criador`/`pro`/`agencia`) ativos: os 6 padrão (oferta + produto de cada plano) são inseridos no boot; confira em `/gestao → Fila e webhooks`

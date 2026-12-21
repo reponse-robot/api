@@ -101,7 +101,7 @@ function brandedEmailHtml(bodyHtml: string): string {
           </tr>
           <tr>
             <td style="padding:20px 32px;border-top:1px solid #e0eef4;color:${MUTED};font-size:12px;line-height:18px">
-              DMGo · dmgo.com.br<br>Este é um e-mail automático — não é necessário responder.
+              DMGo · app.dmgo.com.br<br>Este é um e-mail automático — não é necessário responder.
             </td>
           </tr>
         </table>
@@ -199,7 +199,7 @@ export function buildAccessCredentialsEmailHtml(input: {
         Entrar no DMGo
       </a>
       <span style="display:block;margin-top:8px;color:${MUTED};font-size:12px">
-        Acesse em dmgo.com.br
+        Acesse em app.dmgo.com.br
       </span>
     </p>
     <p style="margin:0;color:${MUTED};font-size:13px">

@@ -163,5 +163,6 @@ O fluxo de revisão está em `../docs/REVISAO_CODIGO.md`.
 - Admin em `/api/v1/payments/cakto`: status, eventos (listar/detalhe/reprocessar/excluir) e
   mapeamentos. Documentação completa em [`docs/INTEGRACAO_CAKTO.md`](docs/INTEGRACAO_CAKTO.md).
 - Produção: modelo em `.env.production.example` (`PUBLIC_API_URL=https://api.dmgo.com.br`,
-  `FRONT_URL=https://dmgo.com.br`, webhook Cakto
+  `FRONT_URL=https://app.dmgo.com.br`, `SHORT_DOMAIN=https://api.dmgo.com.br`,
+  `MONGO_ENVIRONMENT=dmgo_prod`, webhook Cakto
   `https://api.dmgo.com.br/api/v1/payments/webhooks/cakto`).

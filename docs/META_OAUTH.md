@@ -202,7 +202,7 @@ Front (/contas)                  API DMGo                          Meta
 - O front chama `POST /oauth/start` com `credentials: 'include'` (`FRONT/src/lib/api.ts`) e a
   API responde CORS com `credentials: true` e origem refletida pelo callback existente
   (`src/server.ts`/`src/config/cors.ts`). O callback é navegação top-level GET da Meta, então o
-  cookie `SameSite=Lax` é enviado. Front e API devem ser **same-site** (ex.: `dmgo.com.br`
+  cookie `SameSite=Lax` é enviado. Front e API devem ser **same-site** (ex.: `app.dmgo.com.br`
   e `api.dmgo.com.br`, ou `localhost:5173`/`localhost:2222` em dev); se ficarem em sites
   diferentes, o navegador pode bloquear o cookie `Lax` no `start` cross-site.
 - O callback é **público** porque a Meta redireciona o navegador sem header `Authorization`.

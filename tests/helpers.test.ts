@@ -158,21 +158,21 @@ test('e-mails usam a marca DMGo, slogan, rodapé e escapam HTML', async () => {
     name: 'Ana <b>Lima</b>',
     email: 'ana@exemplo.com',
     password: 'K9mP2xQ7!aB4',
-    loginUrl: 'https://dmgo.com.br/login',
+    loginUrl: 'https://app.dmgo.com.br/login',
     planLabel: 'Criador',
   })
   assert.match(credential, /ana@exemplo\.com/)
   assert.match(credential, /K9mP2xQ7!aB4/)
   assert.match(credential, /Esqueci a senha/)
   assert.match(credential, /uso único/)
-  assert.match(credential, /https:\/\/dmgo\.com\.br\/login/)
-  assert.match(credential, /https:\/\/dmgo\.com\.br\/configuracoes/)
+  assert.match(credential, /https:\/\/app\.dmgo\.com\.br\/login/)
+  assert.match(credential, /https:\/\/app\.dmgo\.com\.br\/configuracoes/)
   assert.match(credential, /DMGo Criador/)
   assert.match(credential, /Ana &lt;b&gt;Lima&lt;\/b&gt;/)
   assert.ok(!credential.includes('<b>Lima</b>'))
 
-  const reset = buildPasswordResetEmailHtml('Ana', 'https://dmgo.com.br/redefinir-senha?token=abc')
-  const verify = buildEmailVerificationEmailHtml('Ana', 'https://dmgo.com.br/validate?token=abc')
+  const reset = buildPasswordResetEmailHtml('Ana', 'https://app.dmgo.com.br/redefinir-senha?token=abc')
+  const verify = buildEmailVerificationEmailHtml('Ana', 'https://app.dmgo.com.br/validate?token=abc')
   for (const html of [credential, reset, verify]) {
     assert.match(html, /Comentou, chegou na DM\./)
     assert.match(html, /dmgo\.com\.br/)
@@ -190,7 +190,7 @@ test('e-mails usam a marca DMGo, slogan, rodapé e escapam HTML', async () => {
     quotaTotal: 3000,
     quotaPercent: 16.4,
     topAutomation: { name: 'Palavra <script>', count: 80 },
-    appUrl: 'https://dmgo.com.br',
+    appUrl: 'https://app.dmgo.com.br',
   })
   assert.match(weekly, /Ana &lt;b&gt;Lima&lt;\/b&gt;/)
   assert.match(weekly, /Palavra &lt;script&gt;/)

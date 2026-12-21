@@ -8,6 +8,7 @@ const localOrigins = ['http://localhost:5173', 'http://127.0.0.1:5173']
  * domínio próprio nunca fiquem bloqueados por variável de ambiente ausente.
  */
 const productionOrigins = [
+  'https://app.dmgo.com.br',
   'https://dmgo.com.br',
   'https://www.dmgo.com.br',
   'https://dmgo-front.vercel.app',
