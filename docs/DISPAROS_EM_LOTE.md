@@ -14,7 +14,10 @@ O nome público na UI é **“Disparos em lote”** (`/disparos`).
   os seguidores”: a UI e os endpoints usam o termo **contatos elegíveis** e explicam a limitação.
 - **Ritmo (modelo de testes):** lotes de até **100 contatos** a cada **15 minutos**
   (`BROADCAST_BATCH_SIZE` / `BROADCAST_INTERVAL_MINUTES`). O lote 1 é agendado para o instante do
-  início; os demais têm `nextRunAt` espaçados pelo intervalo.
+  início; os demais têm `nextRunAt` espaçados pelo intervalo. **Na UI**, esse ritmo é apresentado
+  como uma **estimativa de 15 a 30 minutos conforme o fluxo da conta** (não como regra fixa): os
+  textos de página, modal, confirmação, cards e features dos planos usam “lotes de até 100” +
+  “intervalo estimado de 15 a 30 min”.
 - **Consumo de cota:** cada DM efetivamente enviada consome **1 execução** da cota mensal do
   plano (`consumeMonthlyAction`). Admin **não** consome cota. Falha de envio estorna a execução.
   Se a cota acabar, a campanha é pausada com `lastError = 'quota-exhausted'`.

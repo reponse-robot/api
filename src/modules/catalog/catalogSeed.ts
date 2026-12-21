@@ -18,6 +18,13 @@ import {
 
 let planMigrationDone = false
 
+// Textos antigos de features que devem ser atualizados sem bump de matriz
+// (o intervalo de disparos passou a ser exibido como estimativa de 15 a 30 min).
+const LEGACY_FEATURE_TEXT: Record<string, string> = {
+  'Disparos em lote em ritmo seguro (100 contatos a cada 15 min)':
+    'Disparos em lote em ritmo seguro (lotes de até 100, intervalo estimado de 15 a 30 min)',
+}
+
 /**
  * Ajustes idempotentes do catálogo de planos:
  * - `plus` e `basic` (nomes antigos) viram `criador`;
@@ -66,8 +73,14 @@ export async function migratePlanCatalog(): Promise<void> {
     const base: PlanResources =
       typeof legacy === 'boolean' ? { ...fallback, exportData: legacy } : fallback
     const resources = fillPlanResources(existing, base)
+    const currentFeatures = plan.features ?? []
+    const features = currentFeatures.map((feature) => LEGACY_FEATURE_TEXT[feature] ?? feature)
+    const featuresChanged = features.some((feature, index) => feature !== currentFeatures[index])
 
-    await tb_plans.updateOne({ id: plan.id }, { $set: { resources } })
+    await tb_plans.updateOne(
+      { id: plan.id },
+      { $set: { resources, ...(featuresChanged ? { features } : {}) } },
+    )
     await tb_plans.collection.updateOne({ id: plan.id }, { $unset: { entitlements: '' } })
   }
 }

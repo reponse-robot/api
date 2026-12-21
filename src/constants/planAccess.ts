@@ -171,7 +171,7 @@ export function defaultFeaturesForPlan(value: string | null | undefined): string
       '100.000 execuções por mês',
       'Até 5 contas de clientes em um só painel',
       'Relatórios avançados e exportação completa',
-      'Disparos em lote em ritmo seguro (100 contatos a cada 15 min)',
+      'Disparos em lote em ritmo seguro (lotes de até 100, intervalo estimado de 15 a 30 min)',
       'Ideal para agências e gestão de múltiplas contas',
     ]
   }
@@ -181,7 +181,7 @@ export function defaultFeaturesForPlan(value: string | null | undefined): string
       '15.000 execuções por mês',
       'Até 3 contas sociais conectadas',
       'Relatórios avançados e exportação completa',
-      'Disparos em lote em ritmo seguro (100 contatos a cada 15 min)',
+      'Disparos em lote em ritmo seguro (lotes de até 100, intervalo estimado de 15 a 30 min)',
       'Ideal para criadores em crescimento',
     ]
   }
