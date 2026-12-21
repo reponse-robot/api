@@ -17,8 +17,11 @@ liberados por plano, da cota mensal de execuções e do controle de usuários. V
   `planAccessService.ts`: `allowAdmin = options.allowAdmin ?? true`, admin recebe
   `resources` todos `true` e `canExport: true`. O worker não consome cota para admin.
 - **Gift (cortesia).** Um dos 3 planos pagos pode ser concedido manualmente pelo admin
-  (`tb_users.manualAccess = true`); é exposto como `isGift` em `GET /plan/access`. Não é um
-  4º plano, não aparece na vitrine, não expira e não é revogado por estorno/chargeback.
+  (`tb_users.manualAccess = true`); é exposto como `isGift` em `GET /plan/access`. No painel
+  admin existe o pseudo-plano **Gift (Pro)** (`plan: 'gift'`): equivale ao **Pro**
+  (`tb_users.plan = 'pro'` + `manualAccess = true`), **nunca tem acesso administrativo**
+  (`type = 'user'`), só pode ser definido por admin, não existe em `tb_plans`/catálogo/vitrine e
+  não expira nem é revogado por estorno/chargeback.
 - **Cota mensal é consumo atômico.** A cota de execuções por mês fica em `tb_usagePeriods`
   e é consumida com incremento condicionado (`actionsUsed < quota`), sem depender de leitura
   prévia. A cota só é debitada quando a automação realmente vai enviar resposta/DM.
@@ -271,10 +274,11 @@ mapeamento ativo → `FAILED (unmapped-product)`. Detalhes em [`INTEGRACAO_CAKTO
 | --- | --- | --- |
 | GET | `/users` | lista com `status`, `emailVerified`, `plan`, `type`, `createdAt` |
 | POST | `/users` | cria conta já confirmada e ativa; `password` é opcional (vazio = gera senha forte), `sendCredentials` envia e-mail; retorna `generatedPassword?`/`credentialsEmail?` |
-| PUT | `/users/:userId` | atualiza nome, e-mail, senha (opcional; vazia com `sendCredentials` gera nova), tipo, plano e status |
+| PUT | `/users/:userId` | atualiza nome, e-mail, senha (opcional; vazia com `sendCredentials` gera nova), tipo, plano (`plan: 'gift'` = Gift Pro), gift e status |
 | PATCH | `/users/:userId/password` | admin: redefine a senha do usuário (senha manual, `generate: true` ou `sendEmail: true` com senha vazia gera/enviar) |
-| PATCH | `/users/:userId/plan` | troca só o plano |
-| PATCH | `/users/:userId/status` | `active`, `inactive` ou `blocked` |
+| PATCH | `/users/:userId/type` | define `user` ou `admin` (admin não pode rebaixar a si mesmo) |
+| PATCH | `/users/:userId/plan` | troca só o plano; `plan: 'gift'` concede Gift (Pro) com `type=user`; `gift: true/false` explícito |
+| PATCH | `/users/:userId/status` | `active`, `inactive` (desativado) ou `blocked` (admin não pode desativar a si mesmo) |
 | GET | `/users/me` | perfil autenticado |
 | PUT | `/users/me` | próprio nome |
 | PUT | `/users/me/password` | própria senha |
@@ -432,14 +436,25 @@ Cards de topo: total de usuários, ativos, desativados e planos ativos.
 ### Usuários
 
 - “Novo usuário”: nome, e-mail, senha inicial (opcional; vazia = API gera senha forte de 14
-  caracteres), botão **Gerar senha forte**, **tipo** (`Usuário comum`/`Administrador`), plano,
-  switch **Plano Gift (cortesia)** (marcado por padrão para plano pago; conceda `manualAccess`),
-  status e opção **Enviar credenciais por e-mail** (marcada por padrão).
-- Editar: nome, e-mail, senha opcional (vazia mantém a atual), tipo, plano, **Gift (cortesia)**,
-  status e opção **Enviar credenciais por e-mail**. Se marcada e a senha ficar vazia, a API gera
-  uma nova senha forte, troca a senha e envia as credenciais. A lista mostra selo **Gift** para
-  `manualAccess=true` (não-admin); trocar o plano no seletor rápido preserva o Gift atual e
-  converte em Gift ao dar um plano pago a quem estava sem plano.
+  caracteres), botão **Gerar senha forte**, **tipo** (`Usuário comum`/`Administrador`), plano
+  (Criador/Pro/Agência + **Gift (Pro)** = pseudo-plano que equivale ao Pro, sem acesso admin e
+  fora da vitrine; padrão Gift (Pro) ao criar), status (`A · Ativo`/`D · Desativado`/`Bloqueado`)
+  e opção **Enviar credenciais por e-mail** (marcada por padrão).
+- Editar: nome, e-mail, senha opcional (vazia mantém a atual), tipo, plano (incluindo **Gift
+  (Pro)**), status e opção **Enviar credenciais por e-mail**. Se marcada e a senha ficar vazia, a
+  API gera uma nova senha forte, troca a senha e envia as credenciais. O formulário envia
+  `gift: true` com `plan: 'pro'` para Gift e `gift: false` para planos comuns.
+- A lista de usuários tem controles na linha:
+  - **Tipo** (`Usuário`/`Admin`): altera via `PATCH /users/:id/type`; o admin não pode remover o
+    próprio acesso administrativo.
+  - **Plano** com as opções Sem plano, Criador, Pro, Agência e **Gift (Pro)**: Gift envia
+    `plan: 'pro' + gift: true`; ao escolher Gift o usuário vira `type=user` (Gift nunca tem
+    acesso administrativo). Gift não existe no catálogo comercial (`GET /catalog/plans`) nem na
+    página de vendas.
+  - **A/D**: botão **Ativar/Desativar** alterna `active` ↔ `inactive` (`D · Desativado`); o admin
+    não pode desativar a própria conta (bloqueados/desativados não logam e tokens antigos
+    recebem 403).
+  - Selo **Gift** para usuário comum com `manualAccess=true`.
 - A resposta de criação/edição inclui `generatedPassword` quando a API gerou a senha e
   `credentialsEmail: { sent, delivered }` quando o envio foi pedido; o admin vê a senha gerada
   no painel somente quando o e-mail não foi entregue (para repassar por canal seguro).
@@ -555,9 +570,10 @@ src/types.ts                                contratos de plano/recurso/cota
 - Pro (R$ 69,90 / 15.000) e Agência (R$ 149,90 / 100.000): exportação 200 e PDF/CSV/XLSX com os
   dados; analytics e disparos em lote liberados; limites de contas 3 e 5 respeitados; acima do
   limite a API responde 403/409 com mensagem de plano.
-- Gift (Criador/Pro/Agência com `manualAccess=true`): mesmo acesso do plano concedido, porém
-  `isGift=true`, sem expirar e sem ser revogado por estorno; `gift:false` no admin devolve ao
-  paywall se não houver assinatura paga.
+- Gift (Pro) (`plan='pro'` + `manualAccess=true`, `type='user'`): mesmo acesso do Pro (15.000
+  execuções, 3 contas, analytics, exportação e broadcasts), porém `isGift=true`, sem expirar e
+  sem ser revogado por estorno; `gift:false` no admin remove a cortesia e devolve ao paywall se
+  não houver assinatura paga. Nunca tem acesso administrativo e não aparece no catálogo/vendas.
 - Admin: todos os recursos, `canExport=true`, exportação 200 mesmo sem plano pago, `isAdmin=true`,
   `isGift=false`; não consome cota no worker.
 - Admin sempre exporta (`GET /export/all` = 200, `canExport=true`), mesmo que o plano do admin

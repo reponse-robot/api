@@ -19,6 +19,7 @@ router.get('/', requireAdmin, asyncHandler(UserController.listAll))
 router.post('/', requireAdmin, asyncHandler(UserController.create))
 router.put('/:userId', requireAdmin, asyncHandler(UserController.update))
 router.patch('/:userId/password', requireAdmin, asyncHandler(UserController.setPassword))
+router.patch('/:userId/type', requireAdmin, asyncHandler(UserController.setType))
 router.patch('/:userId/plan', requireAdmin, asyncHandler(UserController.setPlan))
 router.patch('/:userId/status', requireAdmin, asyncHandler(UserController.setStatus))
 

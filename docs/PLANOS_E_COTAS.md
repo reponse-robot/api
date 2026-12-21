@@ -18,10 +18,12 @@ não foram incluídas na proposta comercial).
 
 - `PLAN_MATRIX_VERSION = 9`. Ao subir esse número, o seed/migração (`catalogSeed.ts`) reaplica preço,
   cota, contas, recursos, benefícios, destaque e tagline padrão nos 3 planos existentes.
-- **Gift (cortesia) não é plano de catálogo**: é um dos 3 planos concedido manualmente pelo admin
-  (`tb_users.manualAccess = true`). Não aparece na vitrine, não conta no limite de 3 planos, não
-  expira, não é revogado por estorno/chargeback e é exposto em `GET /plan/access` como
-  `isGift: true`. Ver §3.1.
+- **Gift (Pro) não é plano de catálogo**: é o pseudo-plano `plan: 'gift'` aceito somente nas rotas
+  admin, que grava `tb_users.plan = 'pro'` + `tb_users.manualAccess = true` e força `type = 'user'`
+  (Gift nunca tem acesso administrativo; não pode ser aplicado ao próprio admin). Equivale ao Pro
+  (15.000 execuções, 3 contas, `analytics`, `exportData`, `broadcasts`), não aparece na vitrine nem
+  em `GET /catalog/plans`, não conta no limite de 3 planos, não expira, não é revogado por
+  estorno/chargeback e é exposto em `GET /plan/access` como `isGift: true`. Ver §3.1.
 - **`free` é apenas o sentinela interno de "sem plano / sem acesso"** (novo cadastro, assinatura
   vencida ou revogada). Não existe documento de plano `free` em `tb_plans`; a migração remove o
   antigo plano Free do catálogo. `defaultResourcesForPlan('free')` retorna todos os recursos
@@ -113,18 +115,25 @@ Resolução (`getPlanAccess(userId)`):
 7. **Usuário comum sem plano** (`billingPlan === 'free'`): mesmo paywall, com `expired = false` e
    `isGift = false`.
 
-### 3.1 Gift (cortesia) — `manualAccess`
+### 3.1 Gift (Pro) (cortesia) — `manualAccess`
 
-- Concedido pelo admin ao definir/atribuir um plano pago a um usuário com `gift: true`
-  (`PUT /users/:userId`, `POST /users`, `PATCH /users/:userId/plan`). Padrão: `true` na criação
-  de usuário com plano pago; na troca de plano, preserva o Gift existente e não transforma um
-  assinante pagante em Gift; ao atribuir um plano pago a quem estava sem plano, concede como Gift.
-- `gift: false` remove a cortesia (o usuário volta ao paywall se não houver assinatura válida).
+- No painel admin o plano **Gift (Pro)** (`plan: 'gift'`, ou `gift: true` nas rotas
+  `POST /users`, `PUT /users/:userId`, `PATCH /users/:userId/plan`) grava `plan = 'pro'` +
+  `manualAccess = true` + `planSource = 'admin'`; confere o mesmo acesso, cota e limites do Pro
+  (15.000 execuções, 3 contas, `analytics`, `exportData`, `broadcasts`), mas nunca tem acesso
+  administrativo (`type` é forçado para `user`). Apenas administradores podem conceder/remover.
+- Criar usuário com plano pago sem informar `gift` mantém o padrão `gift: true` (Gift/cortesia);
+  `gift: false` explícito cria/define um plano comum, que exige assinatura paga ou liberação
+  manual para acessar. Trocar o tier de um assinante pagante sem `gift: true` não o transforma em
+  Gift; ao atribuir um plano pago a quem estava sem plano, concede como Gift.
+- `gift: false` / plano comum remove a cortesia (o usuário volta ao paywall se não houver
+  assinatura válida). Auto-rebaixamento do próprio admin via Gift é bloqueado (400).
 - Não expira (`expireOverdueSubscriptions` ignora `manualAccess`), não é revogado por
   estorno/chargeback da Cakto (webhook preserva `manualAccess`), e quando o usuário compra um
   plano pago pelo checkout da Cakto o webhook ativa a assinatura e zera `manualAccess` (vira
   assinatura paga normal).
-- O usuário Gift consome cota normal do plano e vê o selo “Gift (cortesia)” no front.
+- O usuário Gift consome cota normal do Pro e vê o selo “Gift (cortesia)” no front; o pseudo-plano
+  Gift não aparece na vitrine nem no catálogo comercial.
 
 `monthlyUsagePercent` e `quotaState` são calculados por `quotaUsagePercentFor` e `quotaStateFor`:
 
