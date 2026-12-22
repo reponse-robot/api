@@ -6,6 +6,7 @@ import { verifyMetaSignature } from '../../helpers/signature.ts'
 import tb_webhookQueue from '../../domains/schemas/tb_webhookQueue.ts'
 import tb_socialAccounts from '../../domains/schemas/tb_socialAccounts.ts'
 import type { SocialPlatform } from '../../domains/schemas/tb_socialAccounts.ts'
+import { payloadPostId } from '../queue/fairScheduling.ts'
 
 interface MetaChange {
   field?: string
@@ -98,6 +99,9 @@ export default class MetaWebhookController {
         events.push({
           platform,
           accountExternalId,
+          userId: null,
+          socialAccountId: null,
+          postExternalId: payloadPostId(value),
           externalEventId: `${platform}:${eventId}`,
           payload: value,
           status: 'PENDING',
@@ -107,11 +111,30 @@ export default class MetaWebhookController {
           claimToken: null,
           lockedAt: null,
           lastError: null,
+          expiresAt: null,
         })
       }
     }
 
+    const accounts =
+      accountIds.size > 0
+        ? await tb_socialAccounts
+            .find({ platform, externalId: { $in: [...accountIds] } })
+            .select({ id: 1, userId: 1, externalId: 1 })
+            .lean()
+        : []
+
     if (events.length > 0) {
+      const accountByExternalId = new Map(
+        accounts.map((account) => [account.externalId, account]),
+      )
+      for (const event of events) {
+        const account = accountByExternalId.get(str(event['accountExternalId']))
+        if (account) {
+          event['userId'] = account.userId
+          event['socialAccountId'] = account.id
+        }
+      }
       try {
         await tb_webhookQueue.insertMany(events, { ordered: false })
       } catch (error) {
@@ -119,7 +142,7 @@ export default class MetaWebhookController {
       }
     }
 
-    if (accountIds.size > 0) {
+    if (accounts.length > 0) {
       await tb_socialAccounts.updateMany(
         { platform, externalId: { $in: [...accountIds] } },
         { $set: { lastWebhookAt: now } },

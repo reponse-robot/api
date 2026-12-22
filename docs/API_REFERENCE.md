@@ -247,7 +247,8 @@ Campos de plano: `code`, `name`, `tagline`, `priceMonthly`, `monthlyQuota`, `max
 | --- | --- | --- | --- |
 | GET | `/queue/stats` | admin | `{ pending, processing, failed, workerRunning }` |
 | POST | `/queue/run` | admin | body `{ batches?: 1..10 }`; recupera travados e processa lotes agora |
-| GET/POST | `/queue/cron` | `CRON_SECRET` (`Authorization: Bearer`) ou `PAYMENT_WEBHOOK_SECRET` (`x-webhook-secret`/`secret` no corpo; segredo alternativo de rotinas agendadas) | processa até 5 lotes; segredo em query não é aceito |
+| POST | `/queue/poll` | admin | body `{ batches?: 1..10 }` (padrão 5); busca comentários novos via Graph API (fallback) e processa a fila agora; pode ser chamado mesmo com o serviço contínuo ativo |
+| GET/POST | `/queue/cron` | `CRON_SECRET` (`Authorization: Bearer`) ou `PAYMENT_WEBHOOK_SECRET` (`x-webhook-secret`/`secret` no corpo; segredo alternativo de rotinas agendadas) | faz o polling de comentários (fallback) e processa até 5 lotes; se o serviço contínuo já estiver rodando nesta instância retorna `{ skipped: true, reason: 'SERVICE_ALREADY_RUNNING' }` sem iniciar outra busca; segredo em query não é aceito |
 
 ## 13. Disparos em lote (`/broadcasts`) — recurso `broadcasts` (Pro/Agência)
 

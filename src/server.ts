@@ -12,6 +12,7 @@ import { ensureDefaultCaktoMappings } from './modules/payments/cakto/caktoDefaul
 import { expireOverdueSubscriptions } from './modules/plans/subscriptionExpirationService.ts'
 import { clearExpiredEmailVerificationTokens } from './modules/auth/authService.ts'
 import { startQueueWorker, stopQueueWorker } from './modules/queue/queueWorker.ts'
+import { startCommentPoller, stopCommentPoller } from './modules/queue/commentPoller.ts'
 import {
   startBroadcastQueueWorker,
   stopBroadcastQueueWorker,
@@ -176,6 +177,9 @@ if (!isServerless) {
         // Worker dos disparos em lote: mesma fila MongoDB/FIFO, lotes de 100
         // destinatários a cada 15 minutos (jobs agendados por nextRunAt).
         startBroadcastQueueWorker()
+        // Fallback de comentários (Graph API) enquanto o webhook da Meta não
+        // entrega eventos reais. O cron /queue/cron não duplica este loop.
+        if (env.COMMENT_POLL_ENABLED) startCommentPoller()
         console.log('[fila] worker FIFO iniciado (lotes de ' + env.QUEUE_BATCH_SIZE + ').')
       }
 
@@ -205,6 +209,7 @@ if (!isServerless) {
 
   const shutdown = () => {
     stopQueueWorker()
+    stopCommentPoller()
     stopBroadcastQueueWorker()
   }
   process.on('SIGINT', shutdown)

@@ -422,7 +422,8 @@ fila FIFO — ver `WEBHOOKS_E_FILA_FIFO.md`.
 | --- | --- | --- |
 | GET | `/queue/stats` | admin: `pending`, `processing`, `failed`, `workerRunning` |
 | POST | `/queue/run` | admin: processa `batches` (1 a 10) lotes agora |
-| POST/GET | `/queue/cron` | cron externo autenticado por `CRON_SECRET` (Bearer) ou `PAYMENT_WEBHOOK_SECRET` (segredo alternativo de rotinas agendadas); processa até 5 lotes |
+| POST | `/queue/poll` | admin: busca comentários novos via Graph API (fallback do webhook) e processa a fila; `batches` opcional (padrão 5) |
+| POST/GET | `/queue/cron` | cron externo autenticado por `CRON_SECRET` (Bearer) ou `PAYMENT_WEBHOOK_SECRET` (segredo alternativo de rotinas agendadas); busca comentários (fallback) e processa até 5 lotes; se o serviço contínuo já estiver ativo, não duplica a busca e responde `skipped: true` |
 
 ## 5. Ambiente administrativo (front)
 

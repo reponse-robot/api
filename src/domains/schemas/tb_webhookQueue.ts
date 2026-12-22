@@ -8,6 +8,10 @@ export interface IWebhookQueue {
   _id: mongoose.Types.ObjectId
   platform: SocialPlatform
   accountExternalId: string
+  /** Campos de controle/fairness (preenchidos por webhook e polling; legado pode ser null). */
+  userId: string | null
+  socialAccountId: string | null
+  postExternalId: string | null
   externalEventId: string
   payload: Record<string, unknown>
   status: QueueStatus
@@ -29,6 +33,10 @@ const tb_webhookQueue = mongoose.model<IWebhookQueue>(
     {
       platform: { type: String, enum: ['INSTAGRAM', 'FACEBOOK', 'TIKTOK'], required: true },
       accountExternalId: { type: String, required: true, index: true },
+      // Controle por usuário e por post para o rodízio justo da fila.
+      userId: { type: String, default: null, index: true },
+      socialAccountId: { type: String, default: null },
+      postExternalId: { type: String, default: null },
       externalEventId: { type: String, required: true, unique: true },
       payload: { type: Schema.Types.Mixed, required: true },
       status: {
@@ -50,6 +58,7 @@ const tb_webhookQueue = mongoose.model<IWebhookQueue>(
 )
 
 tb_webhookQueue.schema.index({ status: 1, nextRunAt: 1, createdAt: 1 })
+tb_webhookQueue.schema.index({ userId: 1, status: 1, createdAt: 1 })
 tb_webhookQueue.schema.index({ claimToken: 1 })
 // TTL único em `expiresAt` (expiração imediata quando a data chega):
 // FAILED grava now+7 dias; DONE grava now+30 dias para manter o índice único

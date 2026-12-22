@@ -138,6 +138,25 @@ export const env = {
   QUEUE_LOCK_TIMEOUT_MS: int(process.env['QUEUE_LOCK_TIMEOUT_MS'], 5 * 60 * 1000),
   QUEUE_WORKER_ENABLED: bool(process.env['QUEUE_WORKER_ENABLED'], true),
 
+  // Fallback de polling de comentários (quando o webhook da Meta não entrega).
+  // Em processo fixo (VPS) roda no loop interno; em serverless o cron
+  // `/queue/cron` chama o polling e processa a fila, mas só se o serviço
+  // contínuo não estiver ativo naquela instância.
+  COMMENT_POLL_ENABLED: bool(process.env['COMMENT_POLL_ENABLED'], true),
+  COMMENT_POLL_INTERVAL_MS: intInRange(
+    process.env['COMMENT_POLL_INTERVAL_MS'],
+    120000,
+    30000,
+    3600000,
+  ),
+  COMMENT_POLL_MAX_MEDIA_PER_ACCOUNT: intInRange(
+    process.env['COMMENT_POLL_MAX_MEDIA_PER_ACCOUNT'],
+    25,
+    1,
+    100,
+  ),
+  COMMENT_POLL_MAX_PAGES: intInRange(process.env['COMMENT_POLL_MAX_PAGES'], 2, 1, 10),
+
   // Rotinas agendadas (Vercel Cron/scripts): /plan/expire-cron, /queue/cron e
   // /notifications/weekly-cron. Não é mais usado pelo webhook de pagamento
   // (o webhook Cakto tem segredo próprio em CAKTO_WEBHOOK_SECRET).
