@@ -6,10 +6,16 @@ import { env, isProduction } from '../../config/env.ts'
 import { safeEqual } from '../../helpers/crypto.ts'
 import {
   getQueueStats,
+  isQueueWorkerRunning,
   processQueueBatch,
   recoverStuckJobs,
   type QueueCycleResult,
 } from './queueWorker.ts'
+import {
+  isCommentPollerRunning,
+  pollNewComments,
+  type CommentPollSummary,
+} from './commentPoller.ts'
 
 const router = express.Router()
 
@@ -22,6 +28,19 @@ async function runBatches(batchCount: number): Promise<{ recovered: number; cycl
     if (result.claimed === 0) break
   }
   return { recovered, cycles }
+}
+
+/** Serviço contínuo (VPS) já está buscando comentários e drenando a fila. */
+function continuousServiceRunning(): boolean {
+  return isQueueWorkerRunning() || isCommentPollerRunning()
+}
+
+async function runPollAndQueue(input: {
+  batchCount: number
+}): Promise<{ poll: CommentPollSummary; recovered: number; cycles: QueueCycleResult[] }> {
+  const poll = await pollNewComments()
+  const queue = await runBatches(input.batchCount)
+  return { poll, ...queue }
 }
 
 function cronAuthorized(req: Request): boolean {
@@ -58,19 +77,51 @@ router.post(
   }),
 )
 
-/** Disparo por cron externo (Vercel Cron) autenticado por segredo. */
+/**
+ * Busca comentários novos via Graph API e processa a fila (admin, manual).
+ * Diferente do cron, pode ser acionado mesmo com o serviço contínuo ativo.
+ */
+router.post(
+  '/poll',
+  authMiddleware,
+  requireAdmin,
+  asyncHandler(async (req: Request, res: Response) => {
+    const requested = num((req.body as Record<string, unknown> | undefined)?.['batches'])
+    const batchCount = Number.isFinite(requested) ? Math.min(10, Math.max(1, Math.floor(requested))) : 5
+    return sendData(res, await runPollAndQueue({ batchCount }))
+  }),
+)
+
+/**
+ * Disparo por cron externo (Vercel Cron) autenticado por segredo.
+ * Faz o polling de comentários (fallback) e drena a fila FIFO. Se o serviço
+ * contínuo (processo fixo/VPS) já estiver rodando nesta instância, não sobe
+ * outra busca de mensagens — o loop interno já cuida de polling e fila.
+ */
+async function cronHandler(req: Request, res: Response): Promise<Response> {
+  if (!cronAuthorized(req)) return sendError(res, 401, 'Rotina não autorizada.')
+  if (continuousServiceRunning()) {
+    return sendData(res, {
+      skipped: true,
+      reason: 'SERVICE_ALREADY_RUNNING',
+      poll: null,
+      recovered: 0,
+      cycles: [],
+    })
+  }
+  return sendData(res, await runPollAndQueue({ batchCount: 5 }))
+}
+
 router.post(
   '/cron',
   asyncHandler(async (req: Request, res: Response) => {
-    if (!cronAuthorized(req)) return sendError(res, 401, 'Rotina não autorizada.')
-    return sendData(res, await runBatches(5))
+    return cronHandler(req, res)
   }),
 )
 router.get(
   '/cron',
   asyncHandler(async (req: Request, res: Response) => {
-    if (!cronAuthorized(req)) return sendError(res, 401, 'Rotina não autorizada.')
-    return sendData(res, await runBatches(5))
+    return cronHandler(req, res)
   }),
 )
 

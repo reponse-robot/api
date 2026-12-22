@@ -20,7 +20,7 @@
     },
     {
       "path": "/api/v1/queue/cron",
-      "schedule": "*/5 * * * *"
+      "schedule": "*/30 * * * *"
     }
   ]
 }

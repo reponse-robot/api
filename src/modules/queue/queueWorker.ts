@@ -20,6 +20,7 @@ import {
   sendDirectMessage,
   type MetaAccountToken,
 } from '../../providers/metaGraph.ts'
+import { orderFairBatch, payloadPostId } from './fairScheduling.ts'
 
 const BATCH_SIZE = env.QUEUE_BATCH_SIZE
 const IDLE_DELAY_MS = env.QUEUE_IDLE_MS
@@ -86,23 +87,87 @@ async function recordInteractionLog(input: {
 }
 
 /**
- * Reserva um lote FIFO (mais antigos primeiro) usando um `claimToken` único.
- * O `updateMany` condicionado a `PENDING` evita que dois workers processem o
- * mesmo item; o `find` pelo token devolve só o que este worker realmente
- * conseguiu reservar.
+ * Reserva um lote justo usando um `claimToken` único. Os itens são ordenados
+ * em rodízio por usuário e, dentro de cada usuário, por post (FIFO dentro de
+ * cada post), para que um lote grande de um usuário/post não bloqueie os
+ * demais. O `updateMany` condicionado a `PENDING` evita que dois workers
+ * processem o mesmo item; o retorno preserva a ordem do rodízio.
  */
 export async function claimBatch(limit = BATCH_SIZE): Promise<IWebhookQueue[]> {
   const now = new Date()
-  const candidates = await tb_webhookQueue
+  const maxResults = Math.max(1, Math.floor(limit))
+  // Pool maior que o lote para o rodízio enxergar vários usuários/posts sem
+  // carregar a fila inteira em memória.
+  const poolLimit = Math.max(maxResults * 20, 1000)
+  const candidates = (await tb_webhookQueue
     .find({ status: 'PENDING', nextRunAt: { $lte: now } })
     .sort({ createdAt: 1, _id: 1 })
-    .limit(limit)
-    .select({ _id: 1 })
-    .lean()
+    .limit(poolLimit)
+    .select({
+      _id: 1,
+      platform: 1,
+      accountExternalId: 1,
+      userId: 1,
+      socialAccountId: 1,
+      postExternalId: 1,
+      payload: 1,
+      createdAt: 1,
+    })
+    .lean()) as unknown as Array<{
+    _id: IWebhookQueue['_id']
+    platform: string
+    accountExternalId: string
+    userId: string | null
+    socialAccountId: string | null
+    postExternalId: string | null
+    payload: Record<string, unknown>
+    createdAt: Date
+  }>
 
   if (candidates.length === 0) return []
 
-  const ids = candidates.map((candidate) => candidate._id)
+  // Itens legados (ou webhooks antigos) podem não ter `userId`: descobre a
+  // conta uma única vez para não perder o rodízio por usuário.
+  const missing = candidates.filter((candidate) => !candidate.userId)
+  if (missing.length > 0) {
+    const keys = [...new Set(missing.map((candidate) => `${candidate.platform}:${candidate.accountExternalId}`))]
+    const accountIds = [...new Set(missing.map((candidate) => candidate.accountExternalId))]
+    const accounts = await tb_socialAccounts
+      .find({ externalId: { $in: accountIds } })
+      .select({ id: 1, userId: 1, platform: 1, externalId: 1 })
+      .lean()
+    const accountByKey = new Map(
+      accounts.map((account) => [
+        `${account.platform}:${account.externalId}`,
+        { userId: account.userId, socialAccountId: account.id },
+      ]),
+    )
+    for (const candidate of missing) {
+      const key = `${candidate.platform}:${candidate.accountExternalId}`
+      if (!keys.includes(key)) continue
+      const account = accountByKey.get(key)
+      if (account) {
+        candidate.userId = account.userId
+        candidate.socialAccountId = candidate.socialAccountId ?? account.socialAccountId
+      }
+    }
+  }
+
+  const ordered = orderFairBatch(
+    candidates.map((candidate) => ({
+      ...candidate,
+      userId: candidate.userId ?? `account:${candidate.accountExternalId}`,
+      postId:
+        candidate.postExternalId ??
+        payloadPostId(candidate.payload) ??
+        `account:${candidate.accountExternalId}`,
+      createdAt: candidate.createdAt instanceof Date ? candidate.createdAt.getTime() : new Date(candidate.createdAt).getTime(),
+    })),
+    maxResults,
+  )
+  if (ordered.length === 0) return []
+
+  const ids = ordered.map((candidate) => candidate._id)
   const claimToken = crypto.randomUUID()
 
   await tb_webhookQueue.updateMany(
@@ -113,7 +178,11 @@ export async function claimBatch(limit = BATCH_SIZE): Promise<IWebhookQueue[]> {
     },
   )
 
-  return tb_webhookQueue.find({ claimToken, status: 'PROCESSING' }).sort({ createdAt: 1, _id: 1 })
+  const claimed = await tb_webhookQueue.find({ claimToken, status: 'PROCESSING' })
+  const orderIndex = new Map(ids.map((id, index) => [String(id), index]))
+  return claimed.sort(
+    (a, b) => (orderIndex.get(String(a._id)) ?? 0) - (orderIndex.get(String(b._id)) ?? 0),
+  )
 }
 
 /** Devolve para PENDING itens presos em PROCESSING há mais de 5 minutos. */

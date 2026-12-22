@@ -120,7 +120,11 @@ Gerar chave: `node -e "console.log(require('crypto').randomBytes(32).toString('h
 | `QUEUE_CYCLE_MS` | `200` | pausa entre lotes com itens |
 | `QUEUE_MAX_ATTEMPTS` | `3` | tentativas por item |
 | `QUEUE_LOCK_TIMEOUT_MS` | `300000` | tempo para considerar item travado |
-| `QUEUE_WORKER_ENABLED` | `true` | liga o worker contínuo em servidor fixo (fila de comentários e fila de disparos em lote) |
+| `QUEUE_WORKER_ENABLED` | `true` | liga o worker contínuo em servidor fixo (fila de comentários, polling fallback e fila de disparos em lote) |
+| `COMMENT_POLL_ENABLED` | `true` | liga o fallback de polling de comentários via Graph API (usado enquanto o webhook da Meta não entrega eventos) |
+| `COMMENT_POLL_INTERVAL_MS` | `120000` | intervalo do loop de polling em servidor fixo (faixa 30s..1h) |
+| `COMMENT_POLL_MAX_MEDIA_PER_ACCOUNT` | `25` | máximo de posts consultados por conta em cada rodada |
+| `COMMENT_POLL_MAX_PAGES` | `2` | páginas de 50 comentários lidas por post em cada rodada (faixa 1..10) |
 | `BROADCAST_BATCH_SIZE` | `100` | destinatários por lote de disparo (faixa 1..100) |
 | `BROADCAST_INTERVAL_MINUTES` | `15` | intervalo entre lotes de disparo, em minutos |
 | `BROADCAST_SEND_DELAY_MS` | `500` | pausa entre DMs dentro do lote (faixa 0..5000 ms) |

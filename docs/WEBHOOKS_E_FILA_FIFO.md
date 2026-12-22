@@ -66,16 +66,54 @@ Arquivo: `src/modules/webhooks/metaWebhookController.ts` + `src/helpers/signatur
 | `expiresAt` | TTL: `FAILED` grava now+7 dias, `DONE` grava now+30 dias; `null` em `PENDING`/`PROCESSING` (índice TTL único `{ expiresAt: 1 }`, `expireAfterSeconds: 0`) |
 | `createdAt` / `updatedAt` | auditoria |
 
-### 1.4 Claim em lotes de 100 (`claimBatch`)
+### 1.4 Claim em lotes de 100 (`claimBatch`) — rodízio justo por usuário e post
 
-1. Busca até `QUEUE_BATCH_SIZE` (100) documentos `status: 'PENDING'` com `nextRunAt <= now`,
-   ordenados por `createdAt: 1, _id: 1` (FIFO).
-2. Gera um `claimToken = randomUUID()`.
-3. `updateMany({ _id: { $in: ids }, status: 'PENDING', nextRunAt: { $lte: now } }, { $set: { status: 'PROCESSING', claimToken, lockedAt: now }, $inc: { attempts: 1 } })`.
+1. Busca um pool de documentos `status: 'PENDING'` com `nextRunAt <= now` em ordem de chegada
+   (`createdAt: 1, _id: 1`), limitado a `max(lote * 20, 1000)`.
+2. Ordena o lote em **rodízio justo** (`fairScheduling.ts`):
+   - usuários entram no rodízio na ordem do item mais antigo;
+   - dentro de cada usuário, alterna um item por post (também na ordem do mais antigo);
+   - dentro de cada post a ordem continua FIFO (`createdAt`, `_id`).
+   Assim um lote grande de um usuário/post não faz os demais esperarem. Os itens levam os
+   campos `userId`, `socialAccountId` e `postExternalId` (o webhook preenche a partir de
+   `tb_socialAccounts`; o polling já grava direto); itens legados sem `userId` têm a conta
+   resolvida no claim.
+3. Gera um `claimToken = randomUUID()`.
+4. `updateMany({ _id: { $in: ids }, status: 'PENDING', nextRunAt: { $lte: now } }, { $set: { status: 'PROCESSING', claimToken, lockedAt: now }, $inc: { attempts: 1 } })`.
    Só quem conseguiu atualizar fica `PROCESSING` com o token — dois workers não processam o
    mesmo item.
-4. `find({ claimToken, status: 'PROCESSING' })` ordenado por `createdAt, _id` devolve apenas o
-   que este worker reservou.
+5. `find({ claimToken, status: 'PROCESSING' })` devolve apenas o que este worker reservou,
+   reordenado na ordem do rodízio calculada no passo 2.
+
+### 1.4.1 Fallback de polling de comentários (`commentPoller.ts`)
+
+Quando o webhook da Meta não entrega eventos (ex.: app em modo Desenvolvimento), o poller
+consulta a Graph API para os posts com automação ativa e enfileira os comentários novos na
+mesma `tb_webhookQueue`, com o **mesmo** `externalEventId = "${platform}:${commentId}"` do
+webhook. O worker FIFO não muda: regras, cooldown, cota, resposta pública, DM e logs são os
+mesmos; webhook e polling são idempotentes entre si.
+
+- **Escopo por usuário e por post**: contas ativas (`INSTAGRAM`/`FACEBOOK`), regras ativas
+  `COMMENT_ANY`/`COMMENT_KEYWORD`; posts explícitos da regra + (se houver regra geral)
+  posts recentes da conta (`/media` no IG, `/posts` no Facebook). O poller monta uma fila de
+  tarefas por usuário e intercala um post de cada usuário a cada rodada.
+- **Linha de base** (`tb_commentPollStates`): `activatedAt` por conta (`mediaId: '*'`) e
+  `watermarkAt` por post. Só entram comentários com timestamp `>= watermark` e `>= createdAt`
+  da regra; o watermark avança para o comentário mais novo lido. Comentários antigos (backlog)
+  nunca são respondidos.
+- **Filtros**: ignora comentário sem autor, da própria conta (loop guard) e sem regra
+  compatível; deduplica por `externalEventId` contra a fila e `tb_interactionLogs` (além do
+  índice único); enfileira com `userId`, `socialAccountId`, `postExternalId` e ordena por
+  horário do comentário dentro do post.
+- **Execução**: loop interno no servidor fixo (`COMMENT_POLL_ENABLED=true`,
+  `COMMENT_POLL_INTERVAL_MS` padrão 120s) e endpoint admin `POST /api/v1/queue/poll`.
+  Em serverless o cron `/api/v1/queue/cron` (a cada 30 min) chama o polling antes de drenar
+  a fila; se o serviço contínuo já estiver rodando na instância (`workerRunning`/poller ativo),
+  o cron responde `{ skipped: true, reason: 'SERVICE_ALREADY_RUNNING' }` e **não** inicia outra
+  busca. O poller tem guarda contra sobreposição (`inFlight`).
+- **Limites/erros**: erro por conta/post fica no resumo (`errors`) e em `lastError` do estado,
+  sem vazar token; os demais seguem. A Graph API exige `GET` com `access_token` na query e
+  respeita rate limits (posts/conta e páginas por rodada são limitados por env).
 
 ### 1.5 Processamento (`processQueueBatch`)
 
@@ -140,18 +178,23 @@ cada 30 ciclos; as rotas admin/cron chamam antes de processar.
 ### 1.7 Worker, crons e admin
 
 - **Servidor fixo** (não serverless): `startQueueWorker()` inicia o loop contínuo
-  (`QUEUE_WORKER_ENABLED=true`). Sem itens, dorme `QUEUE_IDLE_MS` (2s); com itens, dorme
-  `QUEUE_CYCLE_MS` (200ms). Encerra no `SIGINT`/`SIGTERM`.
-- **Serverless (Vercel)**: o worker não inicia. `vercel.json` agenda
-  `GET /api/v1/queue/cron` a cada 5 minutos (`*/5 * * * *`), autenticado por
+  (`QUEUE_WORKER_ENABLED=true`) e `startCommentPoller()` inicia o loop de polling
+  (`COMMENT_POLL_ENABLED=true`). Sem itens, o worker dorme `QUEUE_IDLE_MS` (2s); com itens,
+  dorme `QUEUE_CYCLE_MS` (200ms). Encerra no `SIGINT`/`SIGTERM`.
+- **Serverless (Vercel) / cron externo**: o worker contínuo não inicia. `vercel.json` agenda
+  `GET /api/v1/queue/cron` a cada 30 minutos (`*/30 * * * *`), autenticado por
   `Authorization: Bearer <CRON_SECRET>` (ou `x-webhook-secret`/`secret` no corpo com
   `PAYMENT_WEBHOOK_SECRET` (segredo alternativo apenas de rotinas agendadas); segredo em query
   string não é aceito; em dev sem segredos é aberto).
-  Cada chamada recupera travados e processa até 5 lotes.
-- **Admin**: `GET /api/v1/queue/stats` e `POST /api/v1/queue/run` (`{ batches: 1..10 }`).
-  A aba **Fila e webhooks** em `/gestao` usa essas rotas.
+  Cada chamada faz o polling de comentários, recupera travados e processa até 5 lotes.
+  Se o serviço contínuo já estiver rodando na instância, responde
+  `{ skipped: true, reason: 'SERVICE_ALREADY_RUNNING' }` e não duplica a busca nem o worker.
+- **Admin**: `GET /api/v1/queue/stats`, `POST /api/v1/queue/run` (`{ batches: 1..10 }`) e
+  `POST /api/v1/queue/poll` (`{ batches?: 1..10 }`, padrão 5; busca comentários e processa a
+  fila mesmo com o serviço contínuo ativo). A aba **Fila e webhooks** em `/gestao` usa essas
+  rotas.
 
-### 1.8 Variáveis da fila
+### 1.8 Variáveis da fila e do polling
 
 | Variável | Padrão | Função |
 | --- | --- | --- |
@@ -161,6 +204,10 @@ cada 30 ciclos; as rotas admin/cron chamam antes de processar.
 | `QUEUE_MAX_ATTEMPTS` | `3` | máximo de tentativas por item |
 | `QUEUE_LOCK_TIMEOUT_MS` | `300000` | tempo até considerar um item travado |
 | `QUEUE_WORKER_ENABLED` | `true` | liga/desliga o loop em servidor fixo |
+| `COMMENT_POLL_ENABLED` | `true` | liga/desliga o fallback de polling de comentários |
+| `COMMENT_POLL_INTERVAL_MS` | `120000` | intervalo do loop de polling em servidor fixo (30s..1h) |
+| `COMMENT_POLL_MAX_MEDIA_PER_ACCOUNT` | `25` | máximo de posts consultados por conta/rodada (1..100) |
+| `COMMENT_POLL_MAX_PAGES` | `2` | páginas de 50 comentários por post (1..10) |
 
 ## 2. Webhook Cakto (`/api/v1/payments/webhooks/cakto`)
 

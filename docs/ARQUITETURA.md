@@ -115,11 +115,15 @@ Todas as rotas usam o envelope definido em `helpers/http.ts`:
   - `clearExpiredEmailVerificationTokens()`;
   - expurgo dos logs Cakto (`purgeExpiredCaktoEvents` conforme `CAKTO_EVENTS_RETENTION_DAYS`);
   - `CaktoProcessor.sweep()` no boot e a cada 15 min (retoma eventos `RECEIVED`);
-  - `startQueueWorker()` (se `QUEUE_WORKER_ENABLED=true`), encerrando no `SIGINT`/`SIGTERM`.
-- Em serverless o worker não roda: a fila é processada por cron (`/api/v1/queue/cron`, a cada
-  5 minutos no `vercel.json`) ou manualmente pelo admin (`POST /api/v1/queue/run`). O webhook
-  Cakto registra e aguarda a fila drenar por até 5s; pendências `RECEIVED` podem ser processadas
-  por `POST /api/v1/payments/cakto/process` ou `POST /api/v1/payments/cakto/events/:id/retry`.
+  - `startQueueWorker()` (se `QUEUE_WORKER_ENABLED=true`) e `startCommentPoller()` (se
+    `COMMENT_POLL_ENABLED=true`), encerrando ambos no `SIGINT`/`SIGTERM`.
+- Em serverless o worker não roda: o cron `/api/v1/queue/cron` (a cada 30 minutos no
+  `vercel.json`) busca comentários novos via Graph API (fallback do webhook) e processa até 5
+  lotes; se o serviço contínuo já estiver rodando na instância, o cron não sobe outra busca e
+  responde `skipped: true`. O admin também pode acionar `POST /api/v1/queue/run` ou
+  `POST /api/v1/queue/poll`. O webhook Cakto registra e aguarda a fila drenar por até 5s;
+  pendências `RECEIVED` podem ser processadas por `POST /api/v1/payments/cakto/process` ou
+  `POST /api/v1/payments/cakto/events/:id/retry`.
 
 ## 6. Modelo de dados (coleções `tb_*`)
 
@@ -137,7 +141,8 @@ Todas as rotas usam o envelope definido em `helpers/http.ts`:
 | `tb_shortLinks` | shortLinks | links rastreáveis |
 | `tb_linkClicks` | shortLinks | cliques (IP apenas em hash) |
 | `tb_interactionLogs` | queue/activity | resultado de cada evento processado |
-| `tb_webhookQueue` | webhooks/queue | fila FIFO de eventos da Meta |
+| `tb_webhookQueue` | webhooks/queue | fila FIFO de eventos da Meta (claim com rodízio justo por usuário/post) |
+| `tb_commentPollStates` | queue | linha de base do polling fallback (`activatedAt` por conta, `watermarkAt` por post) |
 | `tb_usagePeriods` | plans | consumo mensal de DMs por usuário |
 | `tb_notifications` | notifications | idempotência do resumo semanal |
 
