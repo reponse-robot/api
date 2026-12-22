@@ -246,7 +246,7 @@ mapeamento ativo → `FAILED (unmapped-product)`. Detalhes em [`INTEGRACAO_CAKTO
   rotas de plano ativo (ex.: `/dashboard/summary`) respondem `403 PLAN_REQUIRED` via
   `requireActivePlan()`.
 - **Rotina diária** `expireOverdueSubscriptions()`:
-  - roda no boot e a cada 24h em servidor fixo (`server.ts`, fora de serverless);
+  - roda no boot e a cada 24h no processo contínuo da VPS (`server.ts`);
   - `POST /plan/expire` (admin) e `POST /plan/expire-cron` (segredo) permitem disparo manual/cron;
   - rebaixa para `free` (sem plano/sem acesso) quem venceu além da tolerância de 24h, preservando admin e `manualAccess`;
   - atualiza as assinaturas vencidas para `unpaid`.
@@ -388,15 +388,15 @@ ambiente por produto.
   (`IGNORED / stale-event`); claim atômico (`processingAt`, lease 60s); reentrega duplicada não
   reprocessa; "Reprocessar" só vale para `FAILED`/`RECEIVED` e não duplica concessão.
 - **Processamento:** o webhook registra e responde `200 { received, created, duplicates }`; fila
-  FIFO em memória drena em background (sweep no boot e a cada 15 min em servidor fixo; em
-  serverless aguarda até 5s e o admin tem **Processar pendentes** / **Reprocessar**).
+  FIFO em memória drena em background (sweep no boot e a cada 15 min no processo contínuo; em
+  ambiente sem processo contínuo aguarda até 5s e o admin tem **Processar pendentes** / **Reprocessar**).
 
 #### Admin API Cakto (`/api/v1/payments/cakto`, `authMiddleware + requireAdmin`)
 
 | Método | Rota | Descrição |
 | --- | --- | --- |
 | GET | `/status` | configuração/contadores sem segredos (`configured`, `webhookUrl`, `toleranceSeconds`, `retentionDays`, `counts`) |
-| POST | `/process` | processa eventos `RECEIVED` pendentes (útil em serverless) |
+| POST | `/process` | processa eventos `RECEIVED` pendentes (útil para reprocessar pendências manualmente) |
 | GET | `/events?status=&event=&q=&limit=&offset=&from=&to=` | lista paginada com resumo (sem payload completo) |
 | GET | `/events/:id` | evento completo com payload sanitizado |
 | POST | `/events/:id/retry` | reprocessa `FAILED`/`RECEIVED` (idempotente) |
@@ -533,8 +533,9 @@ LGPD e não depende do recurso de exportação.
   - aplica a matriz versão 9 (preços de validação R$ 29,90 / R$ 69,90 / R$ 149,90 + recurso
     `broadcasts` no Pro/Agência) quando `PLAN_MATRIX_VERSION` muda.
 - `migrateUserTypes()` converte o antigo `role` em `type` (`admin`/`user`) e remove `role`.
-- `expireOverdueSubscriptions()` roda no boot e a cada 24h em servidor fixo; em serverless, use
-  `POST /plan/expire-cron` (cron) com `CRON_SECRET` ou `PAYMENT_WEBHOOK_SECRET`.
+- `expireOverdueSubscriptions()` roda no boot e a cada 24h no processo contínuo da VPS; fora
+  dele (ou para disparo manual), use `POST /plan/expire-cron` (cron) com `CRON_SECRET` ou
+  `PAYMENT_WEBHOOK_SECRET`.
 - `CAKTO_WEBHOOK_SECRET`, `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN`, `TOKEN_ENCRYPTION_KEY`,
   `CRON_SECRET` (e `PAYMENT_WEBHOOK_SECRET` se usado em crons) devem ser definidos em produção.
 - O dono (`ADMIN_EMAILS`, padrão `pedroorf@gmail.com`) fica no `pro` com `manualAccess=true`,

@@ -56,7 +56,7 @@ simulados e toda a fila pode ser testada localmente.
 - `/activity` — histórico de interações (recurso `automations`)
 - `/dashboard` — resumo e relatórios avançados (`analytics` no Pro/Agência)
 - `/queue` — estatísticas/execução da fila FIFO de comentários (admin e cron)
-- `/broadcasts` — disparos em lote para contatos elegíveis (Pro/Agência; fila FIFO própria, lotes de 100 a cada 15 min) e `/broadcasts/cron` para serverless
+- `/broadcasts` — disparos em lote para contatos elegíveis (Pro/Agência; fila FIFO própria, lotes de 100 a cada 15 min) e `/broadcasts/cron` para agendador externo
 - `/catalog`, `/orders` — catálogo de 3 planos pagos (máx. 3 ativos; sem plano gratuito), loja de serviços e pedidos
 - `/plan` — acesso efetivo (recursos, cota de execuções, alertas 70/90/100), expiração de assinaturas
 - `/export` — capabilities e exportação completa (`exportData`)
@@ -101,12 +101,19 @@ src/
 └── server.ts      app, migrações no boot, worker, crons
 ```
 
-## Fila FIFO e serverless
+## Fila FIFO, polling e deploy
 
-- Em servidor fixo, o worker contínuo (`startQueueWorker`) processa lotes de 100 em ordem FIFO
-  com `claimToken`, recupera itens travados e aplica backoff.
-- Na Vercel, o worker não roda: `vercel.json` agenda `/api/v1/queue/cron` a cada 5 minutos e o
-  admin pode chamar `POST /api/v1/queue/run` pela aba **Fila e webhooks**.
+A API roda em produção em uma VPS na Oracle Cloud (Ubuntu + nginx) com processo Node contínuo;
+o front é publicado na Vercel separadamente.
+
+- No processo contínuo, `startQueueWorker()` processa lotes de 100 em ordem FIFO justa
+  (rodízio por usuário e por post) com `claimToken`, recupera itens travados e aplica backoff.
+- `startCommentPoller()` busca comentários novos via Graph API a cada `COMMENT_POLL_INTERVAL_MS`
+  (padrão 120s) como fallback enquanto o webhook da Meta não entrega eventos, enfileirando na
+  mesma `tb_webhookQueue`.
+- As rotas `/api/v1/queue/cron` (GET/POST) continuam disponíveis para agendador externo/scripts e
+  não duplicam a busca quando o serviço contínuo já está rodando na instância. O admin também pode
+  chamar `POST /api/v1/queue/run` e `POST /api/v1/queue/poll` pela aba **Fila e webhooks**.
 
 ## Testes
 
@@ -120,7 +127,8 @@ Cobertura atual: helpers de plano (normalização de legado `plus`/`basic` → `
 utilitários em `tests/helpers.test.ts`; OAuth da Meta em `tests/oauth.test.ts`; Cakto (HMAC válido/
 inválido/expirado/múltiplos segredos, fallback body secret, 503 sem segredo, payload objeto/array V2,
 allowlist LGPD, classificação/extração de eventos, chave idempotente, resolução de plano oferta >
-produto só com 3 pagos) em `tests/cakto.test.ts`; gateway dev em `tests/gateway.test.ts`.
+produto só com 3 pagos) em `tests/cakto.test.ts`; gateway dev em `tests/gateway.test.ts`; polling de comentários e rodízio justo da fila em
+`tests/commentPoll.test.ts`.
 O fluxo de revisão está em `../docs/REVISAO_CODIGO.md`.
 
 ## OAuth da Meta (resumo)

@@ -198,8 +198,8 @@ quando o limite é atingido; contas já conectadas ainda podem ser reconectadas 
   está vencida além da tolerância de 24h (ou inexistente);
 - rebaixa `plan` para `free` (sem plano / sem acesso), registra `planSource` e atualiza assinaturas
   vencidas para `unpaid`;
-- roda no boot e a cada 24h em servidor fixo; em serverless, `POST /plan/expire-cron`
-  (segredo) ou `POST /plan/expire` (admin) disparam manualmente.
+- roda no boot e a cada 24h no processo contínuo da VPS; `POST /plan/expire-cron` (segredo) ou
+  `POST /plan/expire` (admin) também permitem disparo manual.
 
 O webhook Cakto aplica a mesma regra em estorno/chargeback: assinatura cancelada e `plan = 'free'`
 (sem acesso), preservando `manualAccess` e admin. Detalhes em `INTEGRACAO_CAKTO.md`.

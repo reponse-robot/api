@@ -18,7 +18,7 @@ pela automação de comentários → DM.
 | Criptografia | Node `crypto` | AES-256-GCM para tokens OAuth; SHA-256 para hashes |
 | E-mail | Resend (API) ou SMTP (nodemailer) | fallback de console em desenvolvimento |
 | Testes | `node --test` + `tsx` | `tests/helpers.test.ts` |
-| Deploy | Vercel (`vercel.json`) | crons para fila e resumo semanal |
+| Deploy | VPS Oracle Cloud (Ubuntu + nginx) | processo Node contínuo (worker FIFO, polling e broadcasts); front na Vercel |
 
 ## 2. Estrutura de pastas
 
@@ -27,11 +27,11 @@ API/
 ├── src/
 │   ├── config/
 │   │   ├── env.ts                  variáveis de ambiente tipadas + defaults
-│   │   └── cors.ts                 origens oficiais, previews Vercel e CORS_ORIGINS
+│   │   └── cors.ts                 origens oficiais, previews do front na Vercel e CORS_ORIGINS
 │   ├── constants/
 │   │   └── planAccess.ts           matriz de recursos/cotas/preços (v5), normalização de planos
 │   ├── providers/
-│   │   ├── mongoose.ts             conexão cacheada (compatível com serverless)
+│   │   ├── mongoose.ts             conexão cacheada no processo
 │   │   └── metaGraph.ts            cliente Graph API oficial + modo simulado
 │   ├── domains/
 │   │   └── schemas/                modelos Mongoose tb_* (users, plans, subscriptions, …)
@@ -62,7 +62,6 @@ API/
 │   └── server.ts                   app Express, middlewares globais, boot e worker
 ├── tests/                          testes unitários dos helpers
 ├── docs/                           documentação da API
-├── vercel.json                     build + crons
 ├── .env.example                    todas as variáveis
 └── tsconfig.json                   TypeScript estrito
 ```
@@ -94,7 +93,7 @@ Todas as rotas usam o envelope definido em `helpers/http.ts`:
    dedicado e `express.raw({ type: () => true, limit: '256kb' })` (corpo cru para o HMAC Cakto).
    Depois, `express.json({ limit: '2mb', verify })` guarda `req.rawBody` para a assinatura da Meta.
 3. Middleware de boot (`server.ts`) garante `connectDB()`, `migratePlanCatalog()` e
-   `migrateUserTypes()` antes de entrar nas rotas — necessário em serverless.
+   `migrateUserTypes()` antes de entrar nas rotas.
 4. `router.ts` monta os módulos em `/api/v1`:
    `/auth`, `/users`, `/social-accounts`, `/automations`, `/links`, `/activity`, `/dashboard`,
    `/queue`, `/catalog`, `/orders`, `/plan`, `/export`, `/notifications`,
@@ -104,26 +103,31 @@ Todas as rotas usam o envelope definido em `helpers/http.ts`:
    `requirePlanResource(...)` quando aplicável e, nas rotas de gestão, `requireAdmin`.
 6. Controllers devolvem `sendData`/`sendError`.
 
-## 5. Boot, worker e serverless
+## 5. Boot, worker e deploy
 
 `server.ts`:
 
 - Em produção exige `JWT_KEY`; avisa se `FRONT_URL`/`APP_URL` aponta para localhost.
 - Sobe o servidor HTTP em `PORT` (padrão `2222`).
-- Fora de ambiente serverless (detecção por `VERCEL`/`AWS_LAMBDA_FUNCTION_NAME`), executa no boot:
+- Em processo contínuo (produção: VPS Oracle Cloud atrás de nginx), executa no boot:
   - `expireOverdueSubscriptions()` e agenda a cada 24h;
   - `clearExpiredEmailVerificationTokens()`;
   - expurgo dos logs Cakto (`purgeExpiredCaktoEvents` conforme `CAKTO_EVENTS_RETENTION_DAYS`);
   - `CaktoProcessor.sweep()` no boot e a cada 15 min (retoma eventos `RECEIVED`);
-  - `startQueueWorker()` (se `QUEUE_WORKER_ENABLED=true`) e `startCommentPoller()` (se
-    `COMMENT_POLL_ENABLED=true`), encerrando ambos no `SIGINT`/`SIGTERM`.
-- Em serverless o worker não roda: o cron `/api/v1/queue/cron` (a cada 30 minutos no
-  `vercel.json`) busca comentários novos via Graph API (fallback do webhook) e processa até 5
-  lotes; se o serviço contínuo já estiver rodando na instância, o cron não sobe outra busca e
-  responde `skipped: true`. O admin também pode acionar `POST /api/v1/queue/run` ou
-  `POST /api/v1/queue/poll`. O webhook Cakto registra e aguarda a fila drenar por até 5s;
-  pendências `RECEIVED` podem ser processadas por `POST /api/v1/payments/cakto/process` ou
-  `POST /api/v1/payments/cakto/events/:id/retry`.
+  - `startQueueWorker()` (se `QUEUE_WORKER_ENABLED=true`), `startBroadcastQueueWorker()` e
+    `startCommentPoller()` (se `COMMENT_POLL_ENABLED=true`), encerrando todos no
+    `SIGINT`/`SIGTERM`.
+- O polling fallback busca comentários via Graph API a cada `COMMENT_POLL_INTERVAL_MS` (padrão
+  120s) e enfileira na `tb_webhookQueue`. As rotas `/api/v1/queue/cron`, `/broadcasts/cron`,
+  `/notifications/weekly-cron` e `/plan/expire-cron` existem para agendador externo/scripts; o
+  `/queue/cron` faz polling + até 5 lotes, mas responde
+  `{ skipped: true, reason: 'SERVICE_ALREADY_RUNNING' }` sem duplicar a busca quando o serviço
+  contínuo já está rodando na instância. O admin também pode acionar `POST /api/v1/queue/run`
+  ou `POST /api/v1/queue/poll`.
+- O código mantém compatibilidade com execução sem processo fixo (ex.: `VERCEL`/
+  `AWS_LAMBDA_FUNCTION_NAME`), caso seja necessário no futuro; nesse modo o webhook Cakto
+  aguarda a fila drenar por até 5s e pendências `RECEIVED` podem ser processadas por
+  `POST /api/v1/payments/cakto/process` ou `POST /api/v1/payments/cakto/events/:id/retry`.
 
 ## 6. Modelo de dados (coleções `tb_*`)
 

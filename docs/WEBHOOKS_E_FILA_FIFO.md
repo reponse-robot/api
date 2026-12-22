@@ -105,12 +105,13 @@ mesmos; webhook e polling são idempotentes entre si.
   compatível; deduplica por `externalEventId` contra a fila e `tb_interactionLogs` (além do
   índice único); enfileira com `userId`, `socialAccountId`, `postExternalId` e ordena por
   horário do comentário dentro do post.
-- **Execução**: loop interno no servidor fixo (`COMMENT_POLL_ENABLED=true`,
-  `COMMENT_POLL_INTERVAL_MS` padrão 120s) e endpoint admin `POST /api/v1/queue/poll`.
-  Em serverless o cron `/api/v1/queue/cron` (a cada 30 min) chama o polling antes de drenar
-  a fila; se o serviço contínuo já estiver rodando na instância (`workerRunning`/poller ativo),
-  o cron responde `{ skipped: true, reason: 'SERVICE_ALREADY_RUNNING' }` e **não** inicia outra
-  busca. O poller tem guarda contra sobreposição (`inFlight`).
+- **Execução**: loop interno no processo contínuo de produção (VPS Oracle Cloud;
+  `COMMENT_POLL_ENABLED=true`, `COMMENT_POLL_INTERVAL_MS` padrão 120s) e endpoint admin
+  `POST /api/v1/queue/poll`. A rota `/api/v1/queue/cron` (GET/POST) continua disponível para
+  agendador externo/scripts: chama o polling antes de drenar a fila; se o serviço contínuo já
+  estiver rodando na instância (`workerRunning`/poller ativo), responde
+  `{ skipped: true, reason: 'SERVICE_ALREADY_RUNNING' }` e **não** inicia outra busca. O poller
+  tem guarda contra sobreposição (`inFlight`).
 - **Limites/erros**: erro por conta/post fica no resumo (`errors`) e em `lastError` do estado,
   sem vazar token; os demais seguem. A Graph API exige `GET` com `access_token` na query e
   respeita rate limits (posts/conta e páginas por rodada são limitados por env).
@@ -175,17 +176,17 @@ Itens em `PROCESSING` com `lockedAt` mais antigo que `QUEUE_LOCK_TIMEOUT_MS` (pa
 voltam para `PENDING` com `claimToken=null`, `lockedAt=null`. O worker chama a recuperação a
 cada 30 ciclos; as rotas admin/cron chamam antes de processar.
 
-### 1.7 Worker, crons e admin
+### 1.7 Worker, polling, crons e admin
 
-- **Servidor fixo** (não serverless): `startQueueWorker()` inicia o loop contínuo
-  (`QUEUE_WORKER_ENABLED=true`) e `startCommentPoller()` inicia o loop de polling
-  (`COMMENT_POLL_ENABLED=true`). Sem itens, o worker dorme `QUEUE_IDLE_MS` (2s); com itens,
-  dorme `QUEUE_CYCLE_MS` (200ms). Encerra no `SIGINT`/`SIGTERM`.
-- **Serverless (Vercel) / cron externo**: o worker contínuo não inicia. `vercel.json` agenda
-  `GET /api/v1/queue/cron` a cada 30 minutos (`*/30 * * * *`), autenticado por
-  `Authorization: Bearer <CRON_SECRET>` (ou `x-webhook-secret`/`secret` no corpo com
-  `PAYMENT_WEBHOOK_SECRET` (segredo alternativo apenas de rotinas agendadas); segredo em query
-  string não é aceito; em dev sem segredos é aberto).
+- **Produção (VPS Oracle Cloud)**: `startQueueWorker()` inicia o loop contínuo
+  (`QUEUE_WORKER_ENABLED=true`), `startBroadcastQueueWorker()` inicia os disparos em lote e
+  `startCommentPoller()` inicia o polling (`COMMENT_POLL_ENABLED=true`). Sem itens, o worker
+  dorme `QUEUE_IDLE_MS` (2s); com itens, dorme `QUEUE_CYCLE_MS` (200ms). Encerra no
+  `SIGINT`/`SIGTERM`.
+- **Cron externo / agendador**: as rotas `GET/POST /api/v1/queue/cron` seguem disponíveis para
+  scripts/agendador externo, autenticadas por `Authorization: Bearer <CRON_SECRET>` (ou
+  `x-webhook-secret`/`secret` no corpo com `PAYMENT_WEBHOOK_SECRET` (segredo alternativo apenas
+  de rotinas agendadas); segredo em query string não é aceito; em dev sem segredos é aberto).
   Cada chamada faz o polling de comentários, recupera travados e processa até 5 lotes.
   Se o serviço contínuo já estiver rodando na instância, responde
   `{ skipped: true, reason: 'SERVICE_ALREADY_RUNNING' }` e não duplica a busca nem o worker.
@@ -230,8 +231,8 @@ e limiter dedicado (1000 req/min). `GET` no mesmo caminho devolve health/diagnó
 - **Plano:** sempre do mapeamento local `tb_caktoMappings` (`offer.id` > `product.id`; apenas
   `criador`, `pro`, `agencia`). Sem mapeamento ativo → `FAILED (unmapped-product)`, nada concedido.
 - **Processamento:** o webhook registra (`RECEIVED`) e responde `200 { received, created, duplicates }`;
-  a fila FIFO em memória processa em background (sweep no boot e a cada 15 min em servidor fixo).
-  Em serverless o handler aguarda a fila por até 5s e o admin pode usar
+  a fila FIFO em memória processa em background (sweep no boot e a cada 15 min no processo contínuo).
+  Em ambiente sem processo contínuo o handler aguarda a fila por até 5s e o admin pode usar
   `POST /api/v1/payments/cakto/process` ou `POST /api/v1/payments/cakto/events/:id/retry`.
 - **Efeitos:** ativação/renovação aplica o plano (comprador sem conta é criado pendente com
   e-mail de validação; ao validar o e-mail recebe a senha forte por e-mail); cancelamento mantém o plano até o fim do período
@@ -277,13 +278,13 @@ Contrato completo, HMAC, allowlist, eventos e limitações: [`INTEGRACAO_CAKTO.m
 ```
 
 5. Acompanhe em `GET /api/v1/queue/stats` (admin) e depois em `GET /api/v1/activity`.
-6. Para forçar o processamento em serverless, chame `POST /api/v1/queue/run` como admin.
+6. Para forçar o processamento manualmente, chame `POST /api/v1/queue/run` como admin.
 
 ## 4. Checklist de verificação
 
 - Assinatura inválida retorna 401; sem `META_APP_SECRET` em produção retorna 503.
 - Evento repetido (`externalEventId` igual) não duplica na fila.
-- Lote de 100 respeita FIFO (mais antigo primeiro) e o `claimToken` impede processamento duplo.
+- Lote de 100 respeita FIFO justo (rodízio por usuário e por post, FIFO dentro de cada post) e o `claimToken` impede processamento duplo.
 - Item preso em `PROCESSING` além de 5 min volta para `PENDING`.
 - Comentário com keyword dispara resposta pública e/ou DM conforme `actionChannel`; spintax e
   `{{link}}` são resolvidos.

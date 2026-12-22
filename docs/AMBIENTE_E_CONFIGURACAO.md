@@ -10,7 +10,7 @@ obrigatórias.
 | --- | --- | --- |
 | `ENVIRONMENT` | `DEVELOP` | `PRODUCTION` ativa exigências de produção |
 | `PORT` | `2222` | porta HTTP real da API |
-| `TRUST_PROXY` | `1` | saltos de proxy confiados por `req.ip` (rate limit). `1` para Vercel/um proxy reverso; `0` desliga; ou número de saltos |
+| `TRUST_PROXY` | `1` | saltos de proxy confiados por `req.ip` (rate limit). `1` para um proxy reverso (nginx); `0` desliga; ou número de saltos |
 | `PUBLIC_API_URL` | — | base pública HTTPS da API, **sem barra final**. Em produção ex.: `https://api.dmgo.com.br`. Em dev com túnel cloudflared, a URL HTTPS gerada (ex.: `https://xxxx.trycloudflare.com`). Deriva o redirect OAuth padrão (`/api/v1/social-accounts/oauth/callback`), a URL do webhook Meta, a URL exibida do webhook Cakto e `SHORT_DOMAIN`. |
 | `JWT_KEY` | — | segredo do JWT (e do `state` OAuth); **obrigatório em produção** (erro no boot se ausente). Use um valor persistente no `.env` — não há segredo aleatório por processo. |
 | `JWT_EXPIRES_IN` | `7d` | validade do token |
@@ -66,7 +66,7 @@ nova URL e faça login novamente; a sessão OAuth pendente continua válida até
 | `MONGO_USER` / `MONGO_PASSWORD` / `MONGO_URL` | — | alternativa no formato Atlas (`mongodb+srv://user:pass@url/banco`) |
 | `MONGO_ENVIRONMENT` | `comentou` | nome do banco no formato Atlas |
 
-A conexão em `providers/mongoose.ts` é cacheada entre invocações (compatível com serverless).
+A conexão em `providers/mongoose.ts` é cacheada no processo.
 No boot e a cada invocação, `migratePlanCatalog()`, `migrateUserTypes()` e
 `ensureDefaultCaktoMappings()` são executados antes das rotas (o seed de mapeamentos Cakto é
 idempotente e roda uma única vez por banco, via marcador em `tb_appMigrations`).
@@ -132,17 +132,25 @@ Gerar chave: `node -e "console.log(require('crypto').randomBytes(32).toString('h
 | `BROADCAST_WORKER_IDLE_MS` | `15000` | pausa do worker de disparos quando não há job vencido |
 | `BROADCAST_MAX_ATTEMPTS` | `3` | tentativas por lote (job) em erro inesperado |
 | `BROADCAST_LOCK_TIMEOUT_MS` | `600000` | tempo para recuperar job/destinatário preso em `PROCESSING` |
-| `CRON_SECRET` | — | segredo do Vercel Cron (`Authorization: Bearer`); aceito em `/queue/cron`, `/broadcasts/cron`, `/notifications/weekly-cron` e `/plan/expire-cron` (header apenas, sem query string) |
+| `CRON_SECRET` | — | segredo de rotinas agendadas/cron externo (`Authorization: Bearer`); aceito em `/queue/cron`, `/broadcasts/cron`, `/notifications/weekly-cron` e `/plan/expire-cron` (header apenas, sem query string) |
 | `PAYMENT_WEBHOOK_SECRET` | — | segredo alternativo **apenas das rotinas agendadas** (`/queue/cron` via `x-webhook-secret`/`secret` no corpo, `/notifications/weekly-cron` e `/plan/expire-cron`). Não é usado pelo webhook Cakto. |
 | `SHORT_DOMAIN` | `PUBLIC_API_URL` ou `http://localhost:<PORT>` | domínio dos links `/r/:slug` (em produção recomenda-se `https://api.dmgo.com.br`, pois o `/r/:slug` é servido pela API) |
 | `CLICK_IP_SALT` | `JWT_KEY` ou `dmgo-dev-salt` | sal do hash de IP nos cliques |
 | `GATEWAY_PORT` | `3000` (exemplo; opcional) | porta do gateway local de desenvolvimento (`npm run dev:gateway`). Não altera `PORT` da API. |
 | `API_TARGET` / `FRONT_TARGET` | `http://localhost:2222` / `http://localhost:5173` | destinos do gateway dev para `/api*` e demais paths |
 
-No `vercel.json`:
+### 4.1 Rotinas agendadas
 
-- `GET /api/v1/notifications/weekly-cron` — `0 11 * * 1` (segundas, 11h UTC);
-- `GET /api/v1/queue/cron` — `*/5 * * * *` (a cada 5 minutos).
+Em produção (VPS Oracle Cloud) o processo contínuo já executa as rotinas internas: worker FIFO,
+polling de comentários (a cada `COMMENT_POLL_INTERVAL_MS`), broadcasts, sweep/expurgo Cakto e
+expiração de assinaturas. As rotas a seguir existem para admin e para agendador externo/scripts
+(autenticadas por `CRON_SECRET` ou `PAYMENT_WEBHOOK_SECRET`):
+
+- `GET/POST /api/v1/notifications/weekly-cron` — resumo semanal (equivale a segundas, 11h UTC);
+- `GET/POST /api/v1/queue/cron` — polling + até 5 lotes (retorna `skipped: true` se o serviço
+  contínuo já estiver ativo na instância);
+- `POST /api/v1/broadcasts/cron` — processa até 5 jobs de lote vencidos;
+- `POST /api/v1/plan/expire-cron` — expiração de assinaturas.
 
 ## 5. Planos e pagamentos (webhook Cakto)
 

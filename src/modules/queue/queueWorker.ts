@@ -476,7 +476,7 @@ export async function processQueueBatch(limit = BATCH_SIZE): Promise<QueueCycleR
 let workerRunning = false
 let shuttingDown = false
 
-/** Loop contínuo do worker (processo fixo, fora de serverless). */
+/** Loop contínuo do worker (processo contínuo da VPS). */
 export async function runQueueLoop(): Promise<void> {
   let cycleCount = 0
   while (!shuttingDown) {

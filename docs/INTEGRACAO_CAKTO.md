@@ -263,7 +263,7 @@ Schema `tb_caktoMappings`:
 
 **Mapeamentos padrão dos planos DMGo (20/12/2026):**
 
-No boot (e no primeiro request em serverless), `ensureDefaultCaktoMappings()` insere os
+No boot (e antes das rotas em cada request), `ensureDefaultCaktoMappings()` insere os
 mapeamentos abaixo **uma única vez por banco**, controlado pelo marcador
 `cakto-default-mappings-dmgo-v1` em `tb_appMigrations`. Se o admin editar, desativar ou excluir
 um mapeamento depois, o boot não recria nem sobrescreve. Cadastramos `offer` **e** `product`
@@ -295,15 +295,16 @@ Os únicos planos concedíveis pelo webhook são os 3 planos pagos comercializad
 (`criador`), **Pro** (`pro`) e **Agência** (`agencia`). O `free` é apenas o sentinela interno de
 "sem plano / sem acesso" e nunca é concedido por webhook.
 
-## 6. Processamento, fila e serverless
+## 6. Processamento e fila
 
 - O webhook registra os eventos (`status=RECEIVED`), enfileira os novos na fila FIFO em memória
   (`CaktoProcessor.enqueueMany`) e responde `200` com `{ received, created, duplicates }`. Em
   lote (Webhook V2), se a persistência falhar no item k, os IDs dos itens anteriores já criados
   são enfileirados antes da resposta `500` (não ficam `RECEIVED` sem processamento).
-- Em servidor fixo: a fila drena em background (1 evento por vez); no boot há `sweep` de eventos
-  `RECEIVED` e a cada 15 minutos outro sweep; o expurgo de retenção roda no boot e 1×/dia.
-- Em serverless (`VERCEL`/`AWS_LAMBDA_FUNCTION_NAME`): após registrar, o handler aguarda a fila
+- Em produção (VPS Oracle Cloud): a fila drena em background (1 evento por vez); no boot há
+  `sweep` de eventos `RECEIVED` e a cada 15 minutos outro sweep; o expurgo de retenção roda no
+  boot e 1×/dia.
+- Em ambiente sem processo contínuo (`VERCEL`/`AWS_LAMBDA_FUNCTION_NAME`): após registrar, o handler aguarda a fila
   drenar por até 5s (para o processamento concluir antes do congelamento), o que cobre o
   processamento e o envio de credenciais aguardado com timeout de até 4s. O que ficar `RECEIVED`
   pode ser processado pelo endpoint admin `POST /api/v1/payments/cakto/process` (botão
@@ -328,7 +329,7 @@ Os únicos planos concedíveis pelo webhook são os 3 planos pagos comercializad
 - **E-mail de validação (auto-provisionamento):** ao criar a conta pendente, o envio do e-mail de
   validação (`sendEmailVerificationEmail`) é aguardado dentro do processamento com timeout curto
   de 4s (`Promise.race`); timeout/erro apenas registra log/status e **não** falha a ativação. Como
-  o processamento só conclui `PROCESSED` depois disso, o `whenIdle` do webhook/serverless e o
+  o processamento só conclui `PROCESSED` depois disso, o `whenIdle` do webhook/ambiente sem processo contínuo e o
   `process`/`retry` do admin também aguardam o envio (ou o timeout). A senha só é gerada e
   enviada após `POST /auth/verify-email`.
 - **Efeitos no domínio** (reaproveitando `tb_users`, `tb_plans`, `tb_subscriptions`):
@@ -410,10 +411,10 @@ A aba exibe, além da fila FIFO:
 - **Fallback `secret` do corpo:** controlável por `CAKTO_ALLOW_BODY_SECRET`; default `true` em
   desenvolvimento e **`false` em `PRODUCTION`**. Quando há headers de assinatura na requisição, o
   HMAC precisa ser válido (não há fallback para o corpo).
-- **Serverless:** o processamento em background não é garantido após a resposta; o handler aguarda
-  a fila por até 5s e o admin tem `POST /process`/**Reprocessar** para pendências. Não há cron
-  Cakto no `vercel.json` nesta entrega.
-- **Retenção:** o expurgo automático roda no boot e 1×/dia em servidor fixo; em serverless, use
+- **Sem processo contínuo (ex.: serverless):** o processamento em background não é garantido
+  após a resposta; o handler aguarda a fila por até 5s e o admin tem `POST /process`/**Reprocessar**
+  para pendências. Não há cron Cakto dedicado; em produção o sweep roda no processo da VPS.
+- **Retenção:** o expurgo automático roda no boot e 1×/dia no processo contínuo; fora dele, use
   exclusão em massa (`/events/delete` com `olderThanDays`) ou agende uma chamada admin. `0` desliga
   o expurgo.
 - **Sem `simulate`:** não foi implementado endpoint de simulação; para testar localmente use a

@@ -704,8 +704,9 @@ export function stopCommentPoller(): void {
 }
 
 /**
- * Inicia o loop de polling no processo fixo (VPS). Em serverless o loop não
- * roda; o endpoint `/queue/cron` chama `pollNewComments()` antes da fila.
+ * Inicia o loop de polling no processo contínuo (VPS Oracle Cloud). Sem
+ * processo contínuo o loop não roda; o endpoint `/queue/cron` chama
+ * `pollNewComments()` antes da fila.
  */
 export function startCommentPoller(): () => void {
   if (!env.COMMENT_POLL_ENABLED || intervalHandle) return stopCommentPoller

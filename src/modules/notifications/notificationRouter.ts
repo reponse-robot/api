@@ -43,8 +43,8 @@ async function handleWeeklyCron(req: Request, res: Response): Promise<Response> 
 }
 
 /**
- * Cron externo (Vercel Cron / GitHub Actions): envia o resumo semanal para
- * quem ativou. Aceita GET (Vercel Cron) e POST. Idempotente por usuário/semana.
+ * Cron externo / automação: envia o resumo semanal para quem ativou.
+ * Aceita GET e POST. Idempotente por usuário/semana.
  */
 router.get('/weekly-cron', asyncHandler(handleWeeklyCron))
 router.post('/weekly-cron', asyncHandler(handleWeeklyCron))

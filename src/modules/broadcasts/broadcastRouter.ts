@@ -6,7 +6,7 @@ import { asyncHandler } from '../../helpers/http.ts'
 
 const router = express.Router()
 
-// Cron externo (Vercel Cron / script): mesma autenticação por segredo da fila FIFO.
+// Cron externo / script: mesma autenticação por segredo da fila FIFO.
 // Fica antes de authMiddleware/requirePlanResource porque não tem sessão de usuário.
 router.post('/cron', asyncHandler(BroadcastController.cron))
 

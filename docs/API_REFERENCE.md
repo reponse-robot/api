@@ -265,7 +265,7 @@ não é possível listar todos os seguidores nem enviar DM fria pela API oficial
 | POST | `/broadcasts/:id/pause` | `broadcasts` | pausa campanha `SENDING`; invalida geração/jobs pendentes e preserva os contatos ainda `PENDING` |
 | POST | `/broadcasts/:id/cancel` | `broadcasts` | cancela `DRAFT`/`PAUSED` (em `SENDING` → 409 `BROADCAST_PAUSE_BEFORE_CANCEL`); pendentes viram `SKIPPED` |
 | DELETE | `/broadcasts/:id` | `broadcasts` | exclui apenas `DRAFT` ou `CANCELED` (remove destinatários e jobs) |
-| POST | `/broadcasts/cron` | segredo de cron (`CRON_SECRET`/`PAYMENT_WEBHOOK_SECRET`; em dev sem segredos é aberto) | processa até 5 jobs de lote vencidos (serverless/agendador externo) |
+| POST | `/broadcasts/cron` | segredo de cron (`CRON_SECRET`/`PAYMENT_WEBHOOK_SECRET`; em dev sem segredos é aberto) | processa até 5 jobs de lote vencidos (agendador externo) |
 
 - Estados da campanha: `DRAFT` → `SENDING` → `COMPLETED` / `PAUSED` (retomável) / `CANCELED`.
 - Cada DM enviada consome 1 execução da cota (admin não consome; falha estorna).

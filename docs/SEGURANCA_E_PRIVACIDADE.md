@@ -133,7 +133,7 @@
 ## 7. Cabeçalhos e erros
 
 - `x-powered-by` desabilitado.
-- CORS restrito em produção a domínios oficiais, previews Vercel do projeto e `CORS_ORIGINS`.
+- CORS restrito em produção a domínios oficiais, previews do front na Vercel e `CORS_ORIGINS`.
 - `errorHandler` evita vazar stack trace: respostas genéricas em 500, 400 para JSON inválido e
   409 para duplicidade Mongo.
 - `express.json({ limit: '2mb' })` limita o tamanho do corpo.

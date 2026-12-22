@@ -65,7 +65,7 @@ router.get(
   }),
 )
 
-/** Processa lotes manualmente pelo painel (útil em serverless). */
+/** Processa lotes manualmente pelo painel/agendador externo. */
 router.post(
   '/run',
   authMiddleware,
@@ -93,7 +93,7 @@ router.post(
 )
 
 /**
- * Disparo por cron externo (Vercel Cron) autenticado por segredo.
+ * Disparo por cron externo/scripts autenticado por segredo.
  * Faz o polling de comentários (fallback) e drena a fila FIFO. Se o serviço
  * contínuo (processo fixo/VPS) já estiver rodando nesta instância, não sobe
  * outra busca de mensagens — o loop interno já cuida de polling e fila.
