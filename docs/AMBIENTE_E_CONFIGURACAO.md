@@ -150,11 +150,12 @@ expiração de assinaturas. As rotas a seguir existem para admin e para agendado
 - `GET/POST /api/v1/queue/cron` — polling + até 5 lotes (retorna `skipped: true` se o serviço
   contínuo já estiver ativo na instância);
 - `POST /api/v1/broadcasts/cron` — processa até 5 jobs de lote vencidos;
-- `POST /api/v1/plan/expire-cron` — expiração de assinaturas.
+- `POST /api/v1/plan/expire-cron` — vencimentos de Gift/assinaturas, avisos por e-mail e desligamento de automações.
 
 ## 5. Planos e pagamentos (webhook Cakto)
 
-O catálogo comercial tem `free` (gratuito) + **3 planos pagos**: `criador`, `pro` e `agencia`.
+O catálogo comercial tem **3 planos pagos**: `criador`, `pro` e `agencia`; `free` é apenas o
+sentinela interno de "sem plano/sem acesso" (paywall; não existe plano gratuito).
 O webhook Cakto só concede os 3 planos pagos, sempre pelo **mapeamento local no banco**
 (`tb_caktoMappings`, editável em `/gestao` → **Fila e webhooks**), com prioridade de `offer.id`
 sobre `product.id` — o plano nunca vem de variáveis de ambiente por produto.

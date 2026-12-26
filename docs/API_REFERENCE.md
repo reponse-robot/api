@@ -52,15 +52,15 @@ nunca sai na resposta. Contas em `ADMIN_EMAILS` já nascem `type=admin` no plano
 
 | Método | Rota | Descrição |
 | --- | --- | --- |
-| GET | `/users` | lista usuários com status, verificação, plano, tipo, criação, `manualAccess` (Gift) |
-| POST | `/users` | cria usuário **pendente** (`status=inactive`, `emailVerified=false`): `{ name, email, type, plan, gift? }`; `gift` padrão `true` para plano pago (Gift/cortesia); envia e-mail de validação (`/validate?token=...`) e retorna `verificationSent` (e `verificationUrl` em dev sem provedor). Ao validar o e-mail o usuário é ativado e recebe a senha por e-mail. Não aceita senha inicial |
-| PUT | `/users/:userId` | atualiza `name`, `email`, `password?`, `sendCredentials?`, `generatePassword?`, `type`, `plan`, `gift?` (Gift/cortesia; omitido preserva o Gift ao editar o mesmo plano), `status`; com `sendCredentials: true` e senha vazia gera nova senha forte e envia por e-mail; retorna extras `generatedPassword?`/`credentialsEmail?` |
+| GET | `/users` | lista usuários com status, verificação, plano, tipo, criação, `manualAccess`, `isGift`, `giftExpired`, `accessExpiresAt`, `accessExpiredAt` |
+| POST | `/users` | cria usuário **pendente** (`status=inactive`, `emailVerified=false`): `{ name, email, type, plan, gift?, giftPlan?, giftDays? }`; `gift` padrão `true` para plano pago (Gift/cortesia), `plan: 'gift'` espelha `giftPlan` (`criador`/`pro`/`agencia`, padrão `pro`) e `giftDays` define a validade (1–3650; `0` = sem expiração; omitido/`null`/vazio = 90 dias); envia e-mail de validação (`/validate?token=...`) e retorna `verificationSent` (e `verificationUrl` em dev sem provedor). Ao validar o e-mail o usuário é ativado e recebe a senha por e-mail. Não aceita senha inicial |
+| PUT | `/users/:userId` | atualiza `name`, `email`, `password?`, `sendCredentials?`, `generatePassword?`, `type`, `plan`/`gift?`/`giftPlan?`/`giftDays?` (Gift/cortesia: omitido preserva o Gift e sua data; `giftDays` novo (1–3650; `0` = sem expiração; `null`/vazio = não informado) recalcula a validade e limpa `accessExpiredAt`/aviso; `giftDays` sem `plan`/`gift` estende ou reativa Gift ativo/vencido; `plan: 'free'` com `accessExpiredAt` preserva o histórico de “Plano vencido”), `status`; com `sendCredentials: true` e senha vazia gera nova senha forte e envia por e-mail; retorna extras `generatedPassword?`/`credentialsEmail?` |
 | PATCH | `/users/:userId/password` | body `{ newPassword?, password?, generate?, sendEmail?, sendCredentials? }`; redefine senha (manual ou gerada aleatoriamente) e, com `sendEmail`/`sendCredentials`, envia credenciais por e-mail; retorna `generatedPassword?`/`credentialsEmail?` |
-| PATCH | `/users/:userId/plan` | body `{ plan, gift? }`; aplica plano (`planSource=admin`). `gift=true` concede como Gift (cortesia, sem expiração); omitido preserva o Gift atual e converte em Gift ao dar plano pago a quem estava sem plano; `gift=false` remove o Gift. `free` = "Sem plano (sem acesso)" — usado para revogar; planos comerciais válidos: `criador`, `pro` e `agencia` |
+| PATCH | `/users/:userId/plan` | body `{ plan, gift?, giftPlan?, giftDays? }`; aplica plano (`planSource=admin`). `plan: 'gift'` + `giftPlan` (ou `gift: true` + plano pago) concede Gift espelhando o plano escolhido; `giftDays` define a validade (1–3650; `0` sem expiração; omitido/`null`/vazio mantém a data de um Gift existente ou usa 90 dias num novo Gift); `gift=false` remove o Gift. `free` = "Sem plano (sem acesso)" — usado para revogar; planos comerciais válidos: `criador`, `pro` e `agencia`. Gift nunca tem acesso administrativo (`type=user`) |
 | PATCH | `/users/:userId/type` | body `{ type }` (`user`/`admin`); admin não pode se rebaixar |
-| PATCH | `/users/:userId/status` | body `{ status }` (`active`, `inactive` = pendente de e-mail, `blocked` = desativado); admin não pode se desativar |
+| PATCH | `/users/:userId/status` | body `{ status }` (`active`, `inactive` = pendente de e-mail, `blocked` = desativado); ao sair de `active` desliga as automações; admin não pode se desativar |
 
-Regras: admin não remove o próprio tipo admin nem desativa a si mesmo; e-mail é único. `plan: 'gift'` é aceito como pseudo-plano somente admin (grava `plan=pro` + `manualAccess=true` + `type=user`); Gift (Pro) equivale ao Pro, não aparece no catálogo/vendas e só pode ser definido por admin.
+Regras: admin não remove o próprio tipo admin nem desativa a si mesmo; e-mail é único. `plan: 'gift'` é aceito como pseudo-plano somente admin (grava o plano pago de `giftPlan` ou `pro` + `manualAccess=true` + `type=user`); Gift espelha Criador, Pro ou Agência, tem validade em dias (`accessExpiresAt`), não aparece no catálogo/vendas e só pode ser definido por admin. Ao vencer (Gift ou assinatura), `GET /plan/access` bloqueia todos os recursos (`expired=true`), a rotina diária desliga as automações e envia aviso por e-mail; após pagamento o plano é reativado, mas as automações só voltam quando religadas manualmente.
 
 ## 4. Contas sociais (`/social-accounts`) — recurso `socialAccounts`
 
@@ -198,16 +198,16 @@ para `targetUrl`. Slug inexistente → 404.
 
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
-| GET | `/dashboard/summary` | `requireActivePlan()` (plano ativo, Gift ou admin) | plano (`isGift`, `isAdmin`, `isPaid`), cota (`monthlyQuota`, `used`, `remaining`, `percent`), contagens, interações (hoje/semana/mês/total), cliques (semana/mês/total); 403 `PLAN_REQUIRED` sem plano |
+| GET | `/dashboard/summary` | `requireActivePlan()` (plano ativo, Gift ou admin) | plano (`isGift`, `isAdmin`, `isPaid`, `expired`, `expiresAt`), cota (`monthlyQuota`, `used`, `remaining`, `percent`), contagens, interações (hoje/semana/mês/total), cliques (semana/mês/total); 403 `PLAN_REQUIRED` sem plano |
 | GET | `/dashboard/analytics?days=30` | recurso `analytics` | séries diárias de interações e cliques, ranking por automação, plataforma, link e status; `days` entre 7 e 90 |
 
 ## 9. Planos (`/plan`) e catálogo (`/catalog`, `/orders`)
 
 | Método | Rota | Acesso | Descrição |
 | --- | --- | --- | --- |
-| GET | `/plan/access` | autenticado | plano efetivo, `billingPlan`, `planName`, `isPaid`, `isAdmin`, `isGift` (Gift/cortesia), `expired`, `resources`, `canExport`, `source`, `monthlyQuota`, `monthlyActionsUsed`, `monthlyActionsRemaining`, `monthlyUsagePercent`, `quotaState` (`none`/`ok`/`warning`/`critical`/`exceeded`), `maxSocialAccounts`, `labels` |
+| GET | `/plan/access` | autenticado | plano efetivo, `billingPlan`, `planName`, `isPaid`, `isAdmin`, `isGift` (Gift ativo ou vencido), `expired` (paywall por Gift/assinatura vencida ou revogada; `false` para conta suspensa), `expiresAt` (vencimento do Gift ou da assinatura), `resources`, `canExport`, `source`, `monthlyQuota`, `monthlyActionsUsed`, `monthlyActionsRemaining`, `monthlyUsagePercent`, `quotaState` (`none`/`ok`/`warning`/`critical`/`exceeded`), `maxSocialAccounts`, `labels` |
 | GET | `/plan/resources` | público | rótulos dos recursos |
-| POST | `/plan/expire` | admin | executa expiração de assinaturas agora |
+| POST | `/plan/expire` | admin | executa a rotina de vencimentos agora: avisos por e-mail, expiração de Gift e assinaturas e desligamento das automações; retorna `{ checked, downgraded, skippedAdmin, skippedManual, giftsExpired, automationsDeactivated, notified }` |
 | POST | `/plan/expire-cron` | segredo | mesma rotina para cron externo |
 | GET | `/catalog/plans` | público (opcional auth) | planos ativos comerciais (3 pagos: `criador`, `pro`, `agencia`); `?all=1` com admin inclui inativos |
 | GET | `/catalog/plans?all=1` | admin (com sessão relida do banco) | inclui planos inativos |

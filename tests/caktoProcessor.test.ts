@@ -61,6 +61,7 @@ class MemoryHarness {
   notifications: Array<{ kind: string; fields: Array<[string, string]> }> = []
   logs: string[] = []
   calls: Record<string, number> = {}
+  updatePlanOptions: Array<{ id: string; wasInactive?: boolean }> = []
   lockedKeys = new Set<string>()
   failLockAcquire = false
   emailBehavior: 'resolve' | 'reject' | 'hang' = 'resolve'
@@ -96,16 +97,26 @@ class MemoryHarness {
     return user
   }
 
-  seedSubscription(input: { id?: string; userId: string; planType: string; status?: string; lastEventAt?: Date | null; externalSubscriptionId?: string | null }): SubRecord {
+  seedSubscription(input: {
+    id?: string
+    userId: string
+    planType: string
+    status?: string
+    currentPeriodEnd?: Date | null
+    cancelAtPeriodEnd?: boolean
+    lastEventAt?: Date | null
+    externalSubscriptionId?: string | null
+  }): SubRecord {
     const id = input.id ?? `sub-${++this.subSeq}`
     const sub = {
       id,
       userId: input.userId,
       planType: input.planType,
       status: input.status ?? 'active',
+      currentPeriodEnd: input.currentPeriodEnd ?? null,
       lastEventAt: input.lastEventAt ?? null,
       externalSubscriptionId: input.externalSubscriptionId ?? null,
-      cancelAtPeriodEnd: false,
+      cancelAtPeriodEnd: input.cancelAtPeriodEnd ?? false,
     }
     this.subscriptions.set(id, sub)
     return sub
@@ -222,8 +233,9 @@ class MemoryHarness {
           })
           return { user, verificationUrl: `http://localhost:5173/validate?token=tok-${id}` }
         },
-        updatePlan: async (id, plan) => {
+        updatePlan: async (id, plan, _now, options) => {
           this.bump('users.updatePlan')
+          this.updatePlanOptions.push({ id, wasInactive: options?.wasInactive })
           const user = this.usersById.get(id)
           if (!user) return
           const updated = { ...user, plan, manualAccess: false }
@@ -391,6 +403,51 @@ test('CaktoProcessor: renovação atualiza período/plano na mesma assinatura (o
   assert.equal((sub?.lastEventAt as Date).toISOString(), '2026-12-15T09:00:00.000Z')
   assert.equal((sub?.currentPeriodEnd as Date).toISOString(), '2027-01-01T00:00:00.000Z')
   assert.equal(h.usersById.get('user-1')?.plan, 'pro')
+})
+
+test('CaktoProcessor: pagar após vencer sinaliza wasInactive (automações seguem desligadas); renovar ativo não', async () => {
+  // Usuário vencido: assinatura existente já passou do período + tolerância.
+  const expired = new MemoryHarness()
+  expired.mapping('product', 'prod-1', 'criador')
+  const u1 = expired.seedUser({ id: 'u-exp', email: 'ana@example.com', plan: 'free' })
+  expired.seedSubscription({
+    id: 's-exp',
+    userId: u1.id,
+    planType: 'criador',
+    status: 'active',
+    currentPeriodEnd: new Date('2020-01-01T00:00:00.000Z'),
+  })
+  const idExp = expired.addEvent('evt-exp', 'purchase_approved', activationPayload())
+  const coreExp = await createCore(expired)
+  await expired.process(coreExp, idExp)
+  assert.equal(expired.updatePlanOptions[0]?.wasInactive, true)
+
+  // Usuário ativo: renovação antes do fim do período não desliga automações.
+  const active = new MemoryHarness()
+  active.mapping('product', 'prod-1', 'criador')
+  const u2 = active.seedUser({ id: 'u-ok', email: 'bia@example.com', plan: 'criador' })
+  active.seedSubscription({
+    id: 's-ok',
+    userId: u2.id,
+    planType: 'criador',
+    status: 'active',
+    currentPeriodEnd: new Date('2099-01-01T00:00:00.000Z'),
+  })
+  const idOk = active.addEvent(
+    'evt-ok',
+    'subscription_renewed',
+    activationPayload({
+      customer: { id: 2, name: 'Bia', email: 'bia@example.com' },
+      subscription: {
+        id: 'sub-ext-2',
+        status: 'active',
+        next_payment_date: '2099-02-01T00:00:00.000Z',
+      },
+    }),
+  )
+  const coreOk = await createCore(active)
+  await active.process(coreOk, idOk)
+  assert.equal(active.updatePlanOptions[0]?.wasInactive, false)
 })
 
 test('CaktoProcessor: cancelamento mantém plano; sem usuário/assinatura vira FAILED reprocessável', async () => {
@@ -709,4 +766,95 @@ test('CaktoProcessor: falha/timeout do e-mail não falha a ativação (loga e co
   assert.equal(result.event?.status, 'PROCESSED')
   assert.equal(h.usersByEmail.get('ana@example.com')?.plan, 'criador')
   assert.ok(h.logs.some((line) => line.includes('falha ao enviar e-mail de validação')))
+})
+
+test('hadActiveAccessBeforePayment: admin, Gift com validade, assinatura com tolerância e cancelamento', async () => {
+  const { hadActiveAccessBeforePayment } = await loadCoreModule()
+  const now = new Date('2026-03-10T12:00:00.000Z')
+  const user = (over: Partial<UserRecord>) =>
+    ({ id: 'u', type: 'user', ...over }) as unknown as UserRecord
+  const sub = (over: Partial<SubRecord>) =>
+    ({ id: 's', userId: 'u', planType: 'pro', ...over }) as unknown as SubRecord
+
+  assert.equal(hadActiveAccessBeforePayment(user({ type: 'admin' }), null, now), true)
+
+  // Gift: sem expiração ou com data futura está ativo; data passada está vencido.
+  assert.equal(hadActiveAccessBeforePayment(user({ manualAccess: true, accessExpiresAt: null }), null, now), true)
+  assert.equal(
+    hadActiveAccessBeforePayment(
+      user({ manualAccess: true, accessExpiresAt: new Date('2026-03-11T00:00:00.000Z') }),
+      null,
+      now,
+    ),
+    true,
+  )
+  assert.equal(
+    hadActiveAccessBeforePayment(
+      user({ manualAccess: true, accessExpiresAt: new Date('2026-03-09T00:00:00.000Z') }),
+      null,
+      now,
+    ),
+    false,
+  )
+
+  // Assinatura ativa/trial/past_due: vale até o fim do período + 24h de tolerância.
+  assert.equal(hadActiveAccessBeforePayment(user({}), null, now), false)
+  assert.equal(
+    hadActiveAccessBeforePayment(
+      user({}),
+      sub({ status: 'active', currentPeriodEnd: new Date('2026-03-09T13:00:00.000Z') }),
+      now,
+    ),
+    true,
+  )
+  assert.equal(
+    hadActiveAccessBeforePayment(
+      user({}),
+      sub({ status: 'active', currentPeriodEnd: new Date('2026-03-09T10:00:00.000Z') }),
+      now,
+    ),
+    false,
+  )
+  assert.equal(
+    hadActiveAccessBeforePayment(
+      user({}),
+      sub({ status: 'past_due', currentPeriodEnd: new Date('2026-03-09T13:00:00.000Z') }),
+      now,
+    ),
+    true,
+  )
+
+  // Cancelada: só mantém acesso até o fim do período pago, sem tolerância.
+  assert.equal(
+    hadActiveAccessBeforePayment(
+      user({}),
+      sub({ status: 'canceled', cancelAtPeriodEnd: true, currentPeriodEnd: new Date('2026-03-10T13:00:00.000Z') }),
+      now,
+    ),
+    true,
+  )
+  assert.equal(
+    hadActiveAccessBeforePayment(
+      user({}),
+      sub({ status: 'canceled', cancelAtPeriodEnd: true, currentPeriodEnd: new Date('2026-03-10T11:00:00.000Z') }),
+      now,
+    ),
+    false,
+  )
+  assert.equal(
+    hadActiveAccessBeforePayment(
+      user({}),
+      sub({ status: 'canceled', cancelAtPeriodEnd: false, currentPeriodEnd: new Date('2099-01-01T00:00:00.000Z') }),
+      now,
+    ),
+    false,
+  )
+  assert.equal(
+    hadActiveAccessBeforePayment(
+      user({}),
+      sub({ status: 'unpaid', currentPeriodEnd: new Date('2099-01-01T00:00:00.000Z') }),
+      now,
+    ),
+    false,
+  )
 })

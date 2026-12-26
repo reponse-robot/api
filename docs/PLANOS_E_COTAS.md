@@ -18,12 +18,15 @@ não foram incluídas na proposta comercial).
 
 - `PLAN_MATRIX_VERSION = 9`. Ao subir esse número, o seed/migração (`catalogSeed.ts`) reaplica preço,
   cota, contas, recursos, benefícios, destaque e tagline padrão nos 3 planos existentes.
-- **Gift (Pro) não é plano de catálogo**: é o pseudo-plano `plan: 'gift'` aceito somente nas rotas
-  admin, que grava `tb_users.plan = 'pro'` + `tb_users.manualAccess = true` e força `type = 'user'`
-  (Gift nunca tem acesso administrativo; não pode ser aplicado ao próprio admin). Equivale ao Pro
-  (15.000 execuções, 3 contas, `analytics`, `exportData`, `broadcasts`), não aparece na vitrine nem
-  em `GET /catalog/plans`, não conta no limite de 3 planos, não expira, não é revogado por
-  estorno/chargeback e é exposto em `GET /plan/access` como `isGift: true`. Ver §3.1.
+- **Gift (cortesia) não é plano de catálogo**: o admin concede um dos 3 planos pagos como Gift
+  (`plan` espelhado = `criador`/`pro`/`agencia`, `tb_users.manualAccess = true` e `type = 'user'`)
+  por um número de dias configurável (padrão 90). Aceita o pseudo-plano `plan: 'gift'` com
+  `giftPlan` (ou `gift: true` + `plan` pago); nunca tem acesso administrativo e não pode ser
+  aplicado ao próprio admin. O Gift espelha recursos, cota e limite de contas do plano escolhido,
+  não aparece na vitrine nem em `GET /catalog/plans`, não conta no limite de 3 planos e é exposto
+  em `GET /plan/access` como `isGift: true`. Expira em `tb_users.accessExpiresAt`: ao vencer,
+  bloqueia todos os recursos e desliga as automações; pagar reativa o plano, mas as automações só
+  voltam quando o usuário as religa manualmente. Ver §3.1 e §6.
 - **`free` é apenas o sentinela interno de "sem plano / sem acesso"** (novo cadastro, assinatura
   vencida ou revogada). Não existe documento de plano `free` em `tb_plans`; a migração remove o
   antigo plano Free do catálogo. `defaultResourcesForPlan('free')` retorna todos os recursos
@@ -77,8 +80,9 @@ interface PlanAccess {
   planName: string | null      // nome do plano ou 'Sem plano'
   isPaid: boolean
   isAdmin: boolean
-  isGift: boolean              // plano pago concedido como cortesia (manualAccess=true)
-  expired: boolean             // era pago e está sem assinatura válida
+  isGift: boolean              // Gift ativo ou vencido (ver expired/expiresAt)
+  expired: boolean             // paywall por plano pago/Gift vencido (ou accessExpiredAt)
+  expiresAt: Date | null       // vencimento do Gift (accessExpiresAt) ou da assinatura
   resources: PlanResources
   canExport: boolean
   source: 'default' | 'admin' | 'webhook' | 'unknown'
@@ -106,34 +110,54 @@ Resolução (`getPlanAccess(userId)`):
    se o plano for o sentinela `free`); cota de referência = cota do plano (ou 15.000 do Pro se
    zero/ausente) e `maxSocialAccounts` do plano (ou 3). O worker **não consome cota para admin**
    e os controllers de conta tratam admin sem limite prático.
-6. **Usuário comum com plano pago** (`billingPlan !== 'free'`):
+6. **Conta desativada/pendente** (`status = blocked` ou `inactive`): paywall total com
+   `expired = false`; `authMiddleware` recusa a sessão e o worker a trata como sem acesso.
+7. **Usuário comum com plano pago** (`billingPlan !== 'free'`):
    - assinatura mais recente válida (`active`, `trialing`, `past_due` dentro do período + tolerância
-     de 24h; ou `canceled` com `cancelAtPeriodEnd` ainda dentro do período) **ou**
-     `manualAccess === true` (Gift) → mantém plano, recursos, cota e contas; `isGift = manualAccess`;
-   - caso contrário → **paywall total**: `plan = 'free'`, `billingPlan` preservado,
-     `expired = true`, `isGift = false`, recursos todos `false`, cota `0`, contas `0`.
-7. **Usuário comum sem plano** (`billingPlan === 'free'`): mesmo paywall, com `expired = false` e
-   `isGift = false`.
+     de 24h; ou `canceled` com `cancelAtPeriodEnd` ainda dentro do período) **ou** Gift ativo
+     (`manualAccess === true` e `accessExpiresAt` ausente/futuro) → mantém plano, recursos, cota e
+     contas; `isGift` indica o Gift ativo e `expiresAt` traz `accessExpiresAt` (Gift) ou
+     `currentPeriodEnd` (assinatura);
+   - Gift vencido (`accessExpiresAt <= agora`, inclusive depois que a rotina diária zera
+     `manualAccess`) ou assinatura vencida/ausente → **paywall total**: `plan = 'free'`,
+     `billingPlan` preservado, `expired = true`, `isGift = true` (somente Gift vencido),
+     `expiresAt = accessExpiresAt` ou `currentPeriodEnd`, recursos todos `false`, cota `0`, contas `0`.
+8. **Usuário comum sem plano** (`billingPlan === 'free'`): mesmo paywall, com `expired = true` se
+   `accessExpiredAt` estiver preenchido (plano venceu/foi revogado) ou `false` para quem nunca teve
+   plano; `isGift = false`.
 
-### 3.1 Gift (Pro) (cortesia) — `manualAccess`
+### 3.1 Gift (cortesia) — `manualAccess`, plano espelhado e validade em dias
 
-- No painel admin o plano **Gift (Pro)** (`plan: 'gift'`, ou `gift: true` nas rotas
-  `POST /users`, `PUT /users/:userId`, `PATCH /users/:userId/plan`) grava `plan = 'pro'` +
-  `manualAccess = true` + `planSource = 'admin'`; confere o mesmo acesso, cota e limites do Pro
-  (15.000 execuções, 3 contas, `analytics`, `exportData`, `broadcasts`), mas nunca tem acesso
-  administrativo (`type` é forçado para `user`). Apenas administradores podem conceder/remover.
-- Criar usuário com plano pago sem informar `gift` mantém o padrão `gift: true` (Gift/cortesia);
-  `gift: false` explícito cria/define um plano comum, que exige assinatura paga ou liberação
-  manual para acessar. Trocar o tier de um assinante pagante sem `gift: true` não o transforma em
-  Gift; ao atribuir um plano pago a quem estava sem plano, concede como Gift.
-- `gift: false` / plano comum remove a cortesia (o usuário volta ao paywall se não houver
-  assinatura válida). Auto-rebaixamento do próprio admin via Gift é bloqueado (400).
-- Não expira (`expireOverdueSubscriptions` ignora `manualAccess`), não é revogado por
-  estorno/chargeback da Cakto (webhook preserva `manualAccess`), e quando o usuário compra um
-  plano pago pelo checkout da Cakto o webhook ativa a assinatura e zera `manualAccess` (vira
-  assinatura paga normal).
-- O usuário Gift consome cota normal do Pro e vê o selo “Gift (cortesia)” no front; o pseudo-plano
-  Gift não aparece na vitrine nem no catálogo comercial.
+- O admin concede um dos 3 planos pagos (Criador, Pro ou Agência) como Gift:
+  - `POST /users`, `PUT /users/:userId` e `PATCH /users/:userId/plan` aceitam o pseudo-plano
+    `plan: 'gift'` + `giftPlan` (`criador|pro|agencia`) **ou** `gift: true` + `plan` com o código
+    pago espelhado. O plano pago fica gravado em `tb_users.plan`, `manualAccess = true`,
+    `planSource = 'admin'`, `type = 'user'` e a validade vai para `accessExpiresAt`.
+  - **Dias de validade** (`giftDays`): inteiro de 1 a 3650 → `accessExpiresAt = agora + dias*24h`;
+    `0` → cortesia sem expiração (`accessExpiresAt = null`); omitido/`null` → preserva a data
+    atual ao editar um Gift existente e usa **90 dias** ao conceder um novo Gift. No
+    `PUT /users/:id`, enviar `giftDays` sem `plan`/`gift` estende ou reativa um Gift ativo/vencido.
+  - `gift: false` (ou plano `free`) remove o Gift e limpa `accessExpiresAt`, `accessExpiredAt` e
+    `planExpiryNotifiedFor`; auto-rebaixamento do próprio admin via Gift é bloqueado (400).
+- O Gift ativo espelha exatamente recursos, cota e limite de contas do plano pago escolhido, mas
+  nunca tem acesso administrativo (`type` forçado para `user`). O pseudo-plano não aparece na
+  vitrine nem em `GET /catalog/plans`, não conta no limite de 3 planos e é exposto em
+  `GET /plan/access` como `isGift: true`, `expired: false` e `expiresAt = accessExpiresAt`.
+- **Vencimento**: quando `accessExpiresAt <= agora`, `getPlanAccess` já retorna paywall total
+  (`plan = 'free'`, `isGift = true`, `expired = true`, `expiresAt = accessExpiresAt`, cota 0 e
+  recursos todos `false`). A rotina diária (`expireOverdueSubscriptions`) grava
+  `manualAccess = false` e `accessExpiredAt = agora`, preservando `plan`/`accessExpiresAt` como
+  histórico, e **desliga todas as automações do usuário**. O worker também bloqueia e desliga as
+  regras ao detectar ausência de acesso.
+- **Reativação após pagar**: uma compra aprovada na Cakto (`updatePlan`) grava o plano pago e limpa
+  `manualAccess`, `accessExpiresAt`, `accessExpiredAt` e `planExpiryNotifiedFor`, mas **não religa
+  automações**: quem estava sem acesso precisa reativá-las manualmente no painel; renovação de
+  quem já estava ativo mantém as regras ligadas.
+- **Estorno/chargeback**: com Gift ativo (`manualAccess = true`), a revogação Cakto preserva o Gift;
+  sem Gift, rebaixa para `free` e desliga as automações.
+- **Aviso por e-mail**: no dia do vencimento do Gift (fuso `America/Sao_Paulo`), a rotina diária
+  envia `sendPlanExpiryEmail` com botão para `${APP_URL}/planos`, usando `planExpiryNotifiedFor`
+  para não repetir o aviso do mesmo vencimento.
 
 `monthlyUsagePercent` e `quotaState` são calculados por `quotaUsagePercentFor` e `quotaStateFor`:
 
@@ -190,19 +214,34 @@ conta social (manual e OAuth), usuários não-admin têm o total existente compa
 para evitar corrida). O front mostra o contador no card de contas e esconde/desabilita o botão
 quando o limite é atingido; contas já conectadas ainda podem ser reconectadas pelo OAuth.
 
-## 6. Expiração e revogação de assinaturas
+## 6. Expiração, avisos e bloqueio de planos
 
-`expireOverdueSubscriptions()` (`subscriptionExpirationService.ts`):
+`expireOverdueSubscriptions()` (`subscriptionExpirationService.ts`) roda no boot e a cada 24h no
+processo contínuo da VPS (e via `POST /plan/expire` admin ou `POST /plan/expire-cron`). Retorna
+`{ checked, downgraded, skippedAdmin, skippedManual, giftsExpired, automationsDeactivated, notified }`.
 
-- percorre usuários não-admin com plano pago e `manualAccess=false` cuja assinatura mais recente
-  está vencida além da tolerância de 24h (ou inexistente);
-- rebaixa `plan` para `free` (sem plano / sem acesso), registra `planSource` e atualiza assinaturas
-  vencidas para `unpaid`;
-- roda no boot e a cada 24h no processo contínuo da VPS; `POST /plan/expire-cron` (segredo) ou
-  `POST /plan/expire` (admin) também permitem disparo manual.
+1. **Aviso por e-mail no dia do vencimento** (fuso civil `America/Sao_Paulo`, idempotente por
+   `tb_users.planExpiryNotifiedFor`): envia `sendPlanExpiryEmail` (assunto/texto “vence hoje” ou
+   “venceu”, botão “Renovar plano” → `${APP_URL}/planos`) para Gift (`manualAccess = true` com
+   `accessExpiresAt`) e para assinaturas pagas (`active`/`trialing`/`past_due`/`canceled` com
+   `currentPeriodEnd`). Se o cron atrasar há catch-up e o aviso sai como “venceu”; a data só é
+   marcada quando o e-mail é efetivamente entregue.
+2. **Gift vencido** (`manualAccess = true`, `accessExpiresAt <= now`): marca `manualAccess = false`
+   + `accessExpiredAt = now`, preserva `plan`/`accessExpiresAt` como histórico e desliga todas as
+   automações.
+3. **Assinatura paga vencida** (além da tolerância de 24h, sem outra assinatura válida, sem Gift
+   ativo e sem `accessExpiredAt`): rebaixa `plan` para `free`, grava `accessExpiredAt = now`, limpa
+   `accessExpiresAt`, marca as assinaturas vencidas como `unpaid` e desliga todas as automações.
+   Admin nunca é rebaixado; `manualAccess` ativo é preservado.
 
-O webhook Cakto aplica a mesma regra em estorno/chargeback: assinatura cancelada e `plan = 'free'`
-(sem acesso), preservando `manualAccess` e admin. Detalhes em `INTEGRACAO_CAKTO.md`.
+- O worker (`queueWorker.ts`) consulta `getPlanAccess` antes de processar cada item: sem
+  `hasActivePlanAccess` (plano/Gift vencido ou conta bloqueada), desliga as regras e não responde
+  nem consome cota.
+- O front reage a `PlanAccess.expired`: modal global de plano vencido com botão **Renovar plano**
+  para `/planos` (e badges “Gift vencido”/“Plano vencido” no shell, dashboard, planos e admin).
+- O webhook Cakto aplica a mesma regra em estorno/chargeback: assinatura cancelada, `plan = 'free'`,
+  `accessExpiredAt = now`, automações desligadas, preservando `manualAccess` ativo e admin.
+  Detalhes em `INTEGRACAO_CAKTO.md`.
 
 ## 7. Exportação e LGPD
 

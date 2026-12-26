@@ -11,6 +11,7 @@ import tb_interactionLogs, {
 import {
   consumeMonthlyAction,
   getPlanAccess,
+  hasActivePlanAccess,
   refundMonthlyAction,
 } from '../plans/planAccessService.ts'
 import { renderTemplate } from '../../helpers/spintax.ts'
@@ -283,6 +284,20 @@ async function processSingleItem(item: IWebhookQueue): Promise<void> {
     }
   }
 
+  // Plano vencido/expirado (Gift ou assinatura) bloqueia TODOS os recursos:
+  // nenhuma automação responde e as regras são desligadas (reativação manual
+  // após renovar). Admin nunca é bloqueado. A checagem fica só para eventos
+  // que casaram uma regra (fora do loop guard/cooldown) para não consultar o
+  // plano a cada comentário irrelevante.
+  const access = await getPlanAccess(account.userId)
+  if (!access.isAdmin && !hasActivePlanAccess(access)) {
+    await tb_automationRules.updateMany(
+      { userId: account.userId, isActive: true },
+      { $set: { isActive: false } },
+    )
+    return
+  }
+
   let trackingUrl: string | undefined
   if (matchedRule.shortLinkId) {
     const shortLink = await tb_shortLinks
@@ -306,7 +321,6 @@ async function processSingleItem(item: IWebhookQueue): Promise<void> {
   const alreadyCharged = Boolean(existingLog?.replySent || existingLog?.dmSent)
   let consumedNow = false
   if (!alreadyCharged) {
-    const access = await getPlanAccess(account.userId)
     // Admin não entra na cota (acesso administrativo é ilimitado).
     if (!access.isAdmin) {
       const reserved = await consumeMonthlyAction(account.userId, access.monthlyQuota)

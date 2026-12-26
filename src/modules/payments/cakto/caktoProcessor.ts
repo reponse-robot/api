@@ -3,6 +3,7 @@ import crypto from 'node:crypto'
 import tb_users from '../../../domains/schemas/tb_users.ts'
 import tb_plans from '../../../domains/schemas/tb_plans.ts'
 import tb_subscriptions from '../../../domains/schemas/tb_subscriptions.ts'
+import tb_automationRules from '../../../domains/schemas/tb_automationRules.ts'
 import type { SubscriptionStatus } from '../../../domains/schemas/tb_subscriptions.ts'
 import { env } from '../../../config/env.ts'
 import { isAllowedCaktoPlanCode, normalizeCaktoPlanCode } from './caktoPlanResolver.ts'
@@ -74,6 +75,9 @@ const defaultDeps: CaktoProcessorDeps = {
         emailVerificationTokenHash: verificationTokenHash,
         emailVerificationExpires: verificationExpires,
         manualAccess: false,
+        accessExpiresAt: null,
+        accessExpiredAt: null,
+        planExpiryNotifiedFor: null,
         planSource: 'webhook',
         planUpdatedAt: new Date(),
       })
@@ -82,18 +86,28 @@ const defaultDeps: CaktoProcessorDeps = {
         verificationUrl: `${env.APP_URL.replace(/\/$/, '')}/validate?token=${verificationToken}`,
       }
     },
-    updatePlan: async (id, plan, now) => {
+    updatePlan: async (id, plan, now, options) => {
+      // Pagamento reativa o plano e encerra o estado de vencido/Gift. As
+      // automações NUNCA são religadas aqui: quem estava sem acesso paga e
+      // precisa reativá-las manualmente; quem já estava ativo (renovação)
+      // mantém as que já tinha ligadas.
       await tb_users.updateOne(
         { id },
         {
           $set: {
             plan,
             manualAccess: false,
+            accessExpiresAt: null,
+            accessExpiredAt: null,
+            planExpiryNotifiedFor: null,
             planSource: 'webhook',
             planUpdatedAt: now,
           },
         },
       )
+      if (options?.wasInactive === true) {
+        await tb_automationRules.updateMany({ userId: id, isActive: true }, { $set: { isActive: false } })
+      }
     },
     updatePlanSource: async (id, now) => {
       await tb_users.updateOne({ id }, { $set: { planSource: 'webhook', planUpdatedAt: now } })
@@ -105,11 +119,14 @@ const defaultDeps: CaktoProcessorDeps = {
           $set: {
             plan: 'free',
             manualAccess: false,
+            accessExpiresAt: null,
+            accessExpiredAt: now,
             planSource: 'webhook',
             planUpdatedAt: now,
           },
         },
       )
+      await tb_automationRules.updateMany({ userId: id, isActive: true }, { $set: { isActive: false } })
     },
   },
   subscriptions: {

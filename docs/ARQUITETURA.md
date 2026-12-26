@@ -110,7 +110,7 @@ Todas as rotas usam o envelope definido em `helpers/http.ts`:
 - Em produção exige `JWT_KEY`; avisa se `FRONT_URL`/`APP_URL` aponta para localhost.
 - Sobe o servidor HTTP em `PORT` (padrão `2222`).
 - Em processo contínuo (produção: VPS Oracle Cloud atrás de nginx), executa no boot:
-  - `expireOverdueSubscriptions()` e agenda a cada 24h;
+  - `expireOverdueSubscriptions()` (avisos por e-mail no vencimento, expiração de Gift/assinaturas e desligamento das automações) e agenda a cada 24h;
   - `clearExpiredEmailVerificationTokens()`;
   - expurgo dos logs Cakto (`purgeExpiredCaktoEvents` conforme `CAKTO_EVENTS_RETENTION_DAYS`);
   - `CaktoProcessor.sweep()` no boot e a cada 15 min (retoma eventos `RECEIVED`);

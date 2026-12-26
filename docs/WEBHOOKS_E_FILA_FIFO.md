@@ -234,10 +234,12 @@ e limiter dedicado (1000 req/min). `GET` no mesmo caminho devolve health/diagnó
   a fila FIFO em memória processa em background (sweep no boot e a cada 15 min no processo contínuo).
   Em ambiente sem processo contínuo o handler aguarda a fila por até 5s e o admin pode usar
   `POST /api/v1/payments/cakto/process` ou `POST /api/v1/payments/cakto/events/:id/retry`.
-- **Efeitos:** ativação/renovação aplica o plano (comprador sem conta é criado pendente com
-  e-mail de validação; ao validar o e-mail recebe a senha forte por e-mail); cancelamento mantém o plano até o fim do período
-  (`cancelAtPeriodEnd=true`); inadimplência marca `past_due` sem revogar; refund/chargeback volta
-  para `free` preservando `manualAccess=true`; admin nunca é alterado; eventos mais antigos que
+- **Efeitos:** ativação/renovação aplica o plano e limpa o estado de Gift/vencimento (comprador
+  sem conta é criado pendente com e-mail de validação; ao validar o e-mail recebe a senha forte
+  por e-mail), sem religar automações de quem estava sem acesso; cancelamento mantém o plano até
+  o fim do período (`cancelAtPeriodEnd=true`); inadimplência marca `past_due` sem revogar;
+  refund/chargeback volta para `free` com `accessExpiredAt=now` e desliga as automações,
+  preservando Gift ativo (`manualAccess=true`); admin nunca é alterado; eventos mais antigos que
   `lastEventAt` são ignorados (`stale-event`).
 - **Admin:** `GET /payments/cakto/events` (paginado, sem payload), `GET /payments/cakto/events/:id`,
   `POST /payments/cakto/events/:id/retry`, `DELETE /payments/cakto/events/:id`,

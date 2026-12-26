@@ -16,12 +16,13 @@ liberados por plano, da cota mensal de execuções e do controle de usuários. V
   (`canExport = true`), como no GERENCIADOR FINANCEIRO. Implementação em
   `planAccessService.ts`: `allowAdmin = options.allowAdmin ?? true`, admin recebe
   `resources` todos `true` e `canExport: true`. O worker não consome cota para admin.
-- **Gift (cortesia).** Um dos 3 planos pagos pode ser concedido manualmente pelo admin
-  (`tb_users.manualAccess = true`); é exposto como `isGift` em `GET /plan/access`. No painel
-  admin existe o pseudo-plano **Gift (Pro)** (`plan: 'gift'`): equivale ao **Pro**
-  (`tb_users.plan = 'pro'` + `manualAccess = true`), **nunca tem acesso administrativo**
-  (`type = 'user'`), só pode ser definido por admin, não existe em `tb_plans`/catálogo/vitrine e
-  não expira nem é revogado por estorno/chargeback.
+- **Gift (cortesia).** O admin concede um dos 3 planos pagos (Criador, Pro ou Agência) como Gift
+  (`tb_users.manualAccess = true`, `accessExpiresAt` = validade em dias, padrão 90); é exposto
+  como `isGift`/`expiresAt` em `GET /plan/access`. No painel admin o pseudo-plano `gift` aceita
+  `giftPlan` (plano espelhado) e `giftDays` (dias), **nunca tem acesso administrativo**
+  (`type = 'user'`), só pode ser definido por admin e não existe em `tb_plans`/catálogo/vitrine.
+  Ao vencer, bloqueia todos os recursos, desliga as automações e envia aviso por e-mail; pagar
+  reativa o plano, mas as automações precisam ser religadas manualmente.
 - **Cota mensal é consumo atômico.** A cota de execuções por mês fica em `tb_usagePeriods`
   e é consumida com incremento condicionado (`actionsUsed < quota`), sem depender de leitura
   prévia. A cota só é debitada quando a automação realmente vai enviar resposta/DM.
@@ -44,7 +45,10 @@ liberados por plano, da cota mensal de execuções e do controle de usuários. V
 | `emailVerificationTokenHash` | string \| null | hash SHA-256 do código (nunca o código puro) |
 | `emailVerificationExpires` | Date \| null | validade de 30 minutos; limpo na ativação/expiração |
 | `plan` | string | código do plano (`criador`, `pro`, `agencia` ou customizado); `free` = sentinela de "sem plano/sem acesso" |
-| `manualAccess` | boolean | **Gift (cortesia)**: plano liberado manualmente pelo admin; não expira e sobrevive a estorno/chargeback |
+| `manualAccess` | boolean | **Gift (cortesia)** ativo: plano liberado manualmente pelo admin; zerado pela rotina ao vencer |
+| `accessExpiresAt` | Date \| null | validade do Gift (dias informados em `giftDays`; `null` = cortesia sem expiração) |
+| `accessExpiredAt` | Date \| null | marcado quando o plano/Gift venceu ou foi revogado (alimenta o modal de renovação) |
+| `planExpiryNotifiedFor` | Date \| null | vencimento já avisado por e-mail (idempotência da rotina diária) |
 | `planSource` | `default` \| `admin` \| `webhook` | origem da última mudança |
 | `planUpdatedAt` | Date \| null | auditoria simples |
 | `failedLoginAttempts` / `lockedUntil` | number / Date \| null | proteção de força bruta |
@@ -136,7 +140,8 @@ ao atingir 100% as novas execuções ficam pausadas até o próximo ciclo ou upg
 
 `getPlanAccess()` considera a assinatura mais recente. Assinatura ativa/trial/past_due com
 período válido (tolerância de 24h) libera os recursos. Cancelada com `cancelAtPeriodEnd` libera
-até o fim do período. Vencida corta todos os recursos do plano pago, exceto se `manualAccess=true`.
+até o fim do período. Vencida (ou Gift com `accessExpiresAt <= agora`) corta todos os recursos,
+inclusive com Gift ativo vencido; conta bloqueada/pendente também fica sem acesso.
 
 ### 2.7 `tb_caktoEvents` e `tb_caktoMappings`
 
@@ -198,8 +203,9 @@ mapeamento ativo → `FAILED (unmapped-product)`. Detalhes em [`INTEGRACAO_CAKTO
    - plano normalizado (`plus`/`basic` → `criador`);
    - `resources` do plano, preenchendo chaves ausentes com os padrões (`fillPlanResources`);
    - assinatura mais recente e validade;
-   - `isGift` (`manualAccess`), `monthlyQuota`, `monthlyActionsUsed`, `monthlyActionsRemaining`,
-     `monthlyUsagePercent`, `quotaState`, `maxSocialAccounts`.
+   - `isGift` (Gift ativo ou vencido), `expired`, `expiresAt`, `monthlyQuota`,
+     `monthlyActionsUsed`, `monthlyActionsRemaining`, `monthlyUsagePercent`, `quotaState`,
+     `maxSocialAccounts`.
 3. `requirePlanResource(resource, options?)` bloqueia com 403 quando o recurso está `false`.
    - `allowAdmin` é `true` por padrão para TODOS os recursos, inclusive `exportData`; admin
      recebe `canExport = true`. Usuários comuns precisam do recurso no plano efetivo.
@@ -231,25 +237,40 @@ mapeamento ativo → `FAILED (unmapped-product)`. Detalhes em [`INTEGRACAO_CAKTO
   Enquanto o acesso carrega, não bloqueia (evita piscar); a API continua validando.
 - `Admin` usa `GET /plan/resources` para montar os switches de recursos do plano.
 
-### Admin e vencimento de assinatura
+### Admin e vencimento de planos
 
 - **Admin** (`type = admin`): `getPlanAccess()` devolve todos os recursos (incluindo
   `exportData`), `canExport = true`, `isAdmin = true`, `isGift = false`; o worker não consome
   cota para admin. O webhook não altera o plano do admin; a rotina diária ignora admin.
 - **Usuário comum com plano pago**:
-  - assinatura válida **ou** `manualAccess = true` (Gift/cortesia) → recursos, cota e contas do
-    plano; `isGift = manualAccess`; `isAdmin = false`;
-  - assinatura vencida/ausente e sem Gift → **paywall total**: `plan = free`, `expired = true`,
-    `isGift = false`, recursos todos `false`, cota 0 e 0 contas. Não existe plano gratuito.
-- **Usuário comum sem plano (`plan = free`)**: mesmo paywall, `expired = false`. O painel
-  redireciona para `/planos` e as rotas de recurso respondem `403 PLAN_RESOURCE_REQUIRED`;
-  rotas de plano ativo (ex.: `/dashboard/summary`) respondem `403 PLAN_REQUIRED` via
-  `requireActivePlan()`.
+  - assinatura válida **ou** Gift ativo (`manualAccess = true` e `accessExpiresAt` ausente/futuro)
+    → recursos, cota e contas do plano; `isGift` indica Gift ativo, `expired = false` e `expiresAt`
+    traz o vencimento do Gift/assinatura; `isAdmin = false`;
+  - Gift vencido (`accessExpiresAt <= agora`) ou assinatura vencida/ausente → **paywall total**:
+    `plan = free`, `expired = true`, `isGift = true` (só Gift vencido), `expiresAt` preenchido,
+    recursos todos `false`, cota 0 e 0 contas. Não existe plano gratuito.
+- **Conta desativada/pendente** (`status = blocked`/`inactive`): paywall total (`expired = false`),
+  desliga automações ao ser desativada e o worker também bloqueia os eventos dela.
+- **Usuário comum sem plano (`plan = free`)**: paywall; `expired = true` quando `accessExpiredAt`
+  está preenchido (venceu/foi revogado) ou `false` para quem nunca teve plano. O painel
+  redireciona para `/planos` e as rotas de recurso respondem `403 PLAN_RESOURCE_REQUIRED`; rotas de
+  plano ativo (ex.: `/dashboard/summary`) respondem `403 PLAN_REQUIRED` via `requireActivePlan()`.
 - **Rotina diária** `expireOverdueSubscriptions()`:
   - roda no boot e a cada 24h no processo contínuo da VPS (`server.ts`);
   - `POST /plan/expire` (admin) e `POST /plan/expire-cron` (segredo) permitem disparo manual/cron;
-  - rebaixa para `free` (sem plano/sem acesso) quem venceu além da tolerância de 24h, preservando admin e `manualAccess`;
-  - atualiza as assinaturas vencidas para `unpaid`.
+  - envia aviso de vencimento por e-mail no dia (fuso `America/Sao_Paulo`, idempotente por
+    `planExpiryNotifiedFor`) para Gift e assinatura, com botão “Renovar plano” → `/planos`;
+  - Gift vencido: `manualAccess = false`, `accessExpiredAt = now`, preserva `plan`/
+    `accessExpiresAt` como histórico e desliga as automações;
+  - assinatura paga vencida (além da tolerância de 24h): rebaixa para `free`, marca
+    `accessExpiredAt = now`, limpa `accessExpiresAt`, atualiza as assinaturas para `unpaid` e
+    desliga as automações; preserva admin e `manualAccess` ativo;
+  - retorno: `{ checked, downgraded, skippedAdmin, skippedManual, giftsExpired,
+    automationsDeactivated, notified }`.
+
+- **Após pagar**: `updatePlan` do webhook Cakto ativa o plano e limpa os campos de vencimento/Gift,
+  mas **não religa automações** de quem estava sem acesso (reativação manual no painel); renovação
+  de quem já estava ativo mantém as regras ligadas.
 
 ## 4. Endpoints
 
@@ -272,13 +293,13 @@ mapeamento ativo → `FAILED (unmapped-product)`. Detalhes em [`INTEGRACAO_CAKTO
 
 | Método | Rota | Descrição |
 | --- | --- | --- |
-| GET | `/users` | lista com `status`, `emailVerified`, `plan`, `type`, `createdAt` |
-| POST | `/users` | cria conta já confirmada e ativa; `password` é opcional (vazio = gera senha forte), `sendCredentials` envia e-mail; retorna `generatedPassword?`/`credentialsEmail?` |
-| PUT | `/users/:userId` | atualiza nome, e-mail, senha (opcional; vazia com `sendCredentials` gera nova), tipo, plano (`plan: 'gift'` = Gift Pro), gift e status |
+| GET | `/users` | lista com `status`, `emailVerified`, `plan`, `type`, `createdAt`, `manualAccess`, `isGift`, `giftExpired`, `accessExpiresAt`, `accessExpiredAt` |
+| POST | `/users` | cria conta pendente (`inactive`, `emailVerified=false`); aceita `plan`, `gift?` (padrão `true` para plano pago), `giftPlan?`, `giftDays?` (1–3650; padrão 90) |
+| PUT | `/users/:userId` | atualiza nome, e-mail, senha (opcional; vazia com `sendCredentials` gera nova), tipo, plano/início de Gift (`gift`, `giftPlan`, `giftDays`; `plan: 'gift'` espelha `giftPlan` ou Pro) e status |
 | PATCH | `/users/:userId/password` | admin: redefine a senha do usuário (senha manual, `generate: true` ou `sendEmail: true` com senha vazia gera/enviar) |
 | PATCH | `/users/:userId/type` | define `user` ou `admin` (admin não pode rebaixar a si mesmo) |
-| PATCH | `/users/:userId/plan` | troca só o plano; `plan: 'gift'` concede Gift (Pro) com `type=user`; `gift: true/false` explícito |
-| PATCH | `/users/:userId/status` | `active`, `inactive` (pendente de e-mail) ou `blocked` (desativado); admin não pode desativar a si mesmo |
+| PATCH | `/users/:userId/plan` | troca só o plano; `plan: 'gift'` + `giftPlan` (Criador/Pro/Agência) ou `gift: true` + `plan` pago concede Gift com `type=user`; `gift: false` remove; `giftDays` define a validade (omitido preserva; novo Gift = 90 dias) |
+| PATCH | `/users/:userId/status` | `active`, `inactive` (pendente de e-mail) ou `blocked` (desativado); ao sair de `active` desliga as automações; admin não pode desativar a si mesmo |
 | GET | `/users/me` | perfil autenticado |
 | PUT | `/users/me` | próprio nome |
 | PUT | `/users/me/password` | própria senha |
@@ -366,10 +387,10 @@ cliques, interações, períodos de uso/cota e pedidos. O front gera PDF/CSV/XLS
 
 | Eventos | Efeito |
 | --- | --- |
-| `purchase_approved`, `subscription_created`, `subscription_renewed`, `subscription_late_recovered` | aplica o plano do mapeamento local; `manualAccess=false`, `planSource=webhook`; cria conta se o comprador não existir |
+| `purchase_approved`, `subscription_created`, `subscription_renewed`, `subscription_late_recovered` | aplica o plano do mapeamento local; `manualAccess=false`, `accessExpiresAt=null`, `accessExpiredAt=null`, `planExpiryNotifiedFor=null`, `planSource=webhook`; cria conta se o comprador não existir; se o usuário estava sem acesso, desliga as automações (reativação manual) |
 | `subscription_paused`, `subscription_canceled` | assinatura `status=canceled`, `cancelAtPeriodEnd=true`; mantém o plano até o fim do período pago |
 | `subscription_late`, `subscription_renewal_refused` | assinatura `status=past_due`; não revoga na hora |
-| `refund`, `chargeback` | revoga para `free` = sem plano/sem acesso (preserva `manualAccess=true` e nunca altera admin) |
+| `refund`, `chargeback` | revoga para `free` = sem plano/sem acesso com `accessExpiredAt=now`, `accessExpiresAt=null` e automações desligadas (preserva Gift ativo `manualAccess=true` e nunca altera admin) |
 | `checkout_abandonment`, `initiate_checkout`, `pix_gerado`, `boleto_gerado`, `picpay_gerado`, `purchase_refused`, `purchase_email_failed`, `refund_requested`, `dispute_defense_requested`, `smart_installment_refused` e demais | `IGNORED` (sem efeito no acesso) |
 
 - **Plano pelo mapeamento local (3 planos pagos):** o plano concedido vem SOMENTE de
@@ -447,33 +468,38 @@ Cards de topo: total de usuários, ativos, desativados e planos ativos.
 - Ativar/desativar: botão de energia na linha.
 - Excluir: se houver usuários, arquiva; se não, remove.
 - `free` não está no catálogo comercial (é o sentinela de sem plano) e não pode ser criado.
-- **Verificar assinaturas**: executa `POST /plan/expire` na hora e mostra quantas contas voltaram
-  para sem plano (admins e liberações manuais são preservados).
+- **Verificar assinaturas**: executa `POST /plan/expire` na hora e mostra assinaturas vencidas,
+  Gifts vencidos, automações desligadas e avisos por e-mail entregues (admins e Gifts ativos são
+  preservados).
 
 ### Usuários
 
 - “Novo usuário”: nome, e-mail, **tipo** (`Usuário comum`/`Administrador`) e plano
-  (Criador/Pro/Agência + **Gift (Pro)** = pseudo-plano que equivale ao Pro, sem acesso admin e
-  fora da vitrine; padrão Gift (Pro) ao criar). **Não há senha inicial**: a conta nasce pendente
+  (Sem plano, Criador, Pro, Agência ou **Gift (cortesia)** — padrão ao criar). Ao escolher Gift o
+  admin define o **plano espelhado** (Criador, Pro ou Agência) e os **dias de validade** (padrão
+  90); Gift não tem acesso admin e fica fora da vitrine. **Não há senha inicial**: a conta nasce pendente
   (`status=inactive`, `emailVerified=false`), recebe e-mail com link/código de validação e, ao
   validar, é ativada e recebe um **novo e-mail com a senha gerada** (`POST /auth/verify-email`).
   O status inicial fica travado em `P · Pendente (aguardando e-mail)`.
 - Editar (usuário existente): nome, e-mail, senha opcional (vazia mantém a atual), tipo, plano
-  (incluindo **Gift (Pro)**), status e opção **Enviar credenciais por e-mail**. Se marcada e a
-  senha ficar vazia, a API gera uma nova senha forte, troca a senha e envia as credenciais. O
-  formulário envia `gift: true` com `plan: 'pro'` para Gift e `gift: false` para planos comuns.
+  (incluindo **Gift (cortesia)**, com plano espelhado e dias de validade), status e opção **Enviar
+  credenciais por e-mail**. Se marcada e a senha ficar vazia, a API gera uma nova senha forte, troca
+  a senha e envia as credenciais. O formulário envia `gift: true` + `plan` pago espelhado para Gift
+  (e `giftDays` quando preenchido) e `gift: false` para planos comuns.
 - A lista de usuários tem controles na linha:
   - **Tipo** (`Usuário`/`Admin`): altera via `PATCH /users/:id/type`; o admin não pode remover o
     próprio acesso administrativo.
-  - **Plano** com as opções Sem plano, Criador, Pro, Agência e **Gift (Pro)**: Gift envia
-    `plan: 'pro' + gift: true`; ao escolher Gift o usuário vira `type=user` (Gift nunca tem
-    acesso administrativo). Gift não existe no catálogo comercial (`GET /catalog/plans`) nem na
-    página de vendas.
+  - **Plano** com as opções Sem plano, Criador, Pro, Agência e **Gift (Criador/Pro/Agência)**: Gift
+    envia o `plan` pago espelhado + `gift: true`; o usuário vira `type=user` (Gift nunca tem acesso
+    administrativo). O modal de edição permite ajustar o plano espelhado e os dias de validade
+    (novo Gift = 90 dias; em branco na edição preserva a data atual). Gift não existe no catálogo
+    comercial (`GET /catalog/plans`) nem na página de vendas.
   - **A/D**: botão **Ativar/Desativar** alterna `active` ↔ `blocked` (`D · Desativado`). O status
     `inactive` fica reservado ao cadastro pendente de confirmação de e-mail (`P · Pendente
     (e-mail)`). O admin não pode desativar a própria conta (botão desabilitado + API 400);
     desativados não logam e tokens antigos recebem 403.
-  - Selo **Gift** para usuário comum com `manualAccess=true`.
+  - Selos **Gift** (ativo), **Gift vencido** (data expirada) e **Plano vencido** (assinatura/Gift
+    encerrado com `accessExpiredAt`); a linha mostra a data de validade/vencimento do Gift.
 - A resposta de criação inclui `verificationSent` (e `verificationUrl` só em desenvolvimento sem
   provedor). A edição inclui `generatedPassword` quando a API gerou a senha e `credentialsEmail:
   { sent, delivered }` quando o envio foi pedido; o admin vê a senha gerada no painel somente
@@ -539,7 +565,7 @@ LGPD e não depende do recurso de exportação.
 - `CAKTO_WEBHOOK_SECRET`, `META_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN`, `TOKEN_ENCRYPTION_KEY`,
   `CRON_SECRET` (e `PAYMENT_WEBHOOK_SECRET` se usado em crons) devem ser definidos em produção.
 - O dono (`ADMIN_EMAILS`, padrão `pedroorf@gmail.com`) fica no `pro` com `manualAccess=true`,
-  tipo admin e `planSource=admin`.
+  tipo admin, `planSource=admin` e sem expiração de Gift (campos de validade nulos).
 
 ## 8. Arquivos principais
 
@@ -547,7 +573,7 @@ API:
 
 ```
 src/constants/planAccess.ts                 catálogo de recursos, cotas, preços e defaults (matriz v9; sem plano gratuito)
-src/domains/schemas/tb_users.ts             type, status, plan, manualAccess
+src/domains/schemas/tb_users.ts             type, status, plan, manualAccess, accessExpiresAt, accessExpiredAt, planExpiryNotifiedFor
 src/domains/schemas/tb_plans.ts             resources, monthlyQuota, maxSocialAccounts
 src/domains/schemas/tb_subscriptions.ts     assinaturas
 src/domains/schemas/tb_usagePeriods.ts      consumo mensal de execuções
@@ -556,7 +582,7 @@ src/domains/schemas/tb_caktoMappings.ts     mapeamento produto/oferta Cakto → 
 src/middleware/auth.middleware.ts           JWT + type/status no banco
 src/modules/plans/planAccessService.ts      getPlanAccess/requirePlanResource/consumeMonthlyAction
 src/modules/plans/planRouter.ts             /plan/resources, /plan/access, /plan/expire
-src/modules/plans/subscriptionExpirationService.ts  rotina diária
+src/modules/plans/subscriptionExpirationService.ts  rotina diária (avisos por e-mail, Gift e assinaturas, desliga automações)
 src/modules/catalog/catalogSeed.ts          seed/migração do catálogo de planos
 src/modules/catalog/catalogController.ts    CRUD de planos e produtos
 src/modules/users/userController.ts         CRUD/type/status/preferências/privacidade
@@ -591,10 +617,14 @@ src/types.ts                                contratos de plano/recurso/cota
 - Pro (R$ 69,90 / 15.000) e Agência (R$ 149,90 / 100.000): exportação 200 e PDF/CSV/XLSX com os
   dados; analytics e disparos em lote liberados; limites de contas 3 e 5 respeitados; acima do
   limite a API responde 403/409 com mensagem de plano.
-- Gift (Pro) (`plan='pro'` + `manualAccess=true`, `type='user'`): mesmo acesso do Pro (15.000
-  execuções, 3 contas, analytics, exportação e broadcasts), porém `isGift=true`, sem expirar e
-  sem ser revogado por estorno; `gift:false` no admin remove a cortesia e devolve ao paywall se
-  não houver assinatura paga. Nunca tem acesso administrativo e não aparece no catálogo/vendas.
+- Gift (Criador/Pro/Agência) (`plan` pago espelhado + `manualAccess=true` + `accessExpiresAt`,
+  `type='user'`): mesmo acesso, cota e contas do plano escolhido, porém `isGift=true` e
+  `expiresAt=accessExpiresAt`; `gift:false` no admin remove a cortesia e volta ao paywall sem
+  assinatura. Ao vencer (`accessExpiresAt <= agora`) `GET /plan/access` retorna paywall
+  (`expired=true`, `isGift=true`, `expiresAt`), a rotina grava `manualAccess=false` +
+  `accessExpiredAt` e desliga as automações, e o e-mail de vencimento é enviado no dia. Pagar
+  reativa o plano, mas as automações só voltam quando religadas manualmente. Gift ativo não é
+  revogado por estorno; nunca tem acesso administrativo e não aparece no catálogo/vendas.
 - Admin: todos os recursos, `canExport=true`, exportação 200 mesmo sem plano pago, `isAdmin=true`,
   `isGift=false`; não consome cota no worker.
 - Admin sempre exporta (`GET /export/all` = 200, `canExport=true`), mesmo que o plano do admin
@@ -604,8 +634,12 @@ src/types.ts                                contratos de plano/recurso/cota
 - Admin cria usuário, bloqueia (login e token antigo bloqueados), reativa e troca o plano.
 - Admin cria usuário com `type=admin`: não paga e acessa todos os recursos, salvo exportação sem
   recurso.
-- Assinatura vencida: `GET /plan/access` retorna `plan=free`, `expired=true`, recursos todos `false`,
-  cota 0 e 0 contas (paywall). A rotina diária rebaixa o plano salvo para `free` (sem plano).
+- Assinatura/Gift vencidos: `GET /plan/access` retorna `plan=free`, `expired=true`, `expiresAt`,
+  recursos todos `false`, cota 0 e 0 contas (paywall), o worker desliga as automações e o front
+  exibe o modal de renovação com botão para `/planos`. A rotina diária grava `accessExpiredAt`,
+  rebaixa assinatura paga para `free`, preserva o plano espelhado do Gift vencido como histórico e
+  envia o aviso por e-mail no dia do vencimento (idempotente). Após pagamento as automações seguem
+  desligadas até o usuário religá-las manualmente.
 - Admin cria plano customizado (respeitando limite de 3 ativos e preço/cota > 0), atribui a um usuário, exclui (arquiva) e confere recursos; tentar criar 4º plano ativo retorna 400 PLAN_LIMIT_REACHED.
 - Webhook: ativa, duplica, cancela, expira e reenvia evento não processado; admin não é alterado.
 - Cota: ao atingir `monthlyQuota`, novas interações ficam `SKIPPED_QUOTA` e a cota exibida em

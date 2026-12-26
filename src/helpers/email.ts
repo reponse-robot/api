@@ -220,6 +220,69 @@ export function formatBrl(value: number): string {
   )
 }
 
+function formatPlanDate(date: Date): string {
+  return date.toLocaleDateString('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  })
+}
+
+/** Aviso de vencimento do plano (Gift ou assinatura) enviado no dia do vencimento. */
+export function buildPlanExpiryEmailHtml(input: {
+  name: string
+  planName: string
+  expiresAt: Date
+  expired: boolean
+  isGift: boolean
+  renewUrl: string
+}): string {
+  const plan = escapeHtml(input.planName)
+  const date = escapeHtml(formatPlanDate(input.expiresAt))
+  const kind = input.isGift ? 'Gift (cortesia)' : 'assinatura'
+  const title = input.expired ? 'Seu plano venceu' : 'Seu plano vence hoje'
+  const intro = input.expired
+    ? `Olá, ${escapeHtml(input.name)}. Seu plano <strong>${plan}</strong> (${kind}) venceu em <strong>${date}</strong>.`
+    : `Olá, ${escapeHtml(input.name)}. Seu plano <strong>${plan}</strong> (${kind}) vence <strong>hoje (${date})</strong>.`
+  return brandedEmailHtml(`
+    <h1 style="font-size:22px;margin:0 0 12px">${title}</h1>
+    <p style="margin:0 0 16px;color:#3f5568;line-height:1.6">
+      ${intro} Para continuar com o acesso ao DMGo, renove seu plano.
+    </p>
+    <p style="margin:0 0 16px;color:#3f5568;line-height:1.6">
+      Sem um plano ativo, os recursos ficam bloqueados e as automações são desativadas.
+      Depois de renovar, reative suas automações manualmente no painel.
+    </p>
+    <p style="margin:24px 0 16px">${actionButton(input.renewUrl, 'Renovar plano')}</p>
+    <p style="margin:0;color:${MUTED};font-size:13px">
+      Precisa de ajuda? Fale com a gente no ${supportWhatsAppLink()}.
+    </p>
+  `)
+}
+
+export async function sendPlanExpiryEmail(
+  to: string,
+  name: string,
+  input: {
+    planName: string
+    expiresAt: Date
+    expired: boolean
+    isGift: boolean
+    renewUrl: string
+  },
+): Promise<{ delivered: boolean }> {
+  const subject = input.expired
+    ? `Seu plano ${input.planName} venceu — DMGo`
+    : `Seu plano ${input.planName} vence hoje — DMGo`
+  return deliverHtml(
+    to,
+    subject,
+    buildPlanExpiryEmailHtml({ ...input, name }),
+    `[vencimento] ${to} -> ${input.renewUrl}`,
+  )
+}
+
 export function buildWeeklySummaryEmailHtml(input: {
   name: string
   weekInteractions: number

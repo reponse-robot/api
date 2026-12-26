@@ -13,8 +13,8 @@
 | **Registro completo** | Comprador sem conta é criado com o plano pago, `status=inactive`, `emailVerified=false`, `planSource=webhook`, e recebe e-mail de validação (`/validate?token=...`). Ao validar o e-mail, a conta é ativada e um novo e-mail com a senha gerada (`sendAccessCredentialsEmail`) é enviado. |
 | **LGPD / minimização** | Persistimos apenas a allowlist sanitizada: sem `secret`, documento (CPF/CNPJ), telefone, endereço, nascimento ou bloco de cartão/meio de pagamento. E-mail/nome são mantidos para correlação e suporte; retenção configurável. |
 | **Idempotência** | Chave única derivada por evento/pedido em `tb_caktoEvents.providerEventKey`. Reentregas e "Reprocessar" não duplicam concessão. |
-| **Gift (cortesia)** | `manualAccess=true` concede um dos planos pagos sem cobrança, sem expiração e fora do catálogo/vitrine. A revogação por `refund`/`chargeback` preserva o Gift; uma compra aprovada na Cakto ativa a assinatura paga e converte o Gift em assinatura normal (`manualAccess=false`). Detalhes em `PLANOS_E_COTAS.md` §3.1. |
-| **Admin nunca é alterado** | Admin não muda de plano, não é rebaixado e não perde acesso por webhook (e tem todos os recursos, incluindo exportação). `manualAccess=true` (Gift) também é preservado na revogação. |
+| **Gift (cortesia)** | `manualAccess=true` concede um dos planos pagos com validade em dias (`accessExpiresAt`, padrão 90), sem cobrança e fora do catálogo/vitrine. Ao vencer, bloqueia o acesso, desliga as automações e envia aviso por e-mail; a revogação por `refund`/`chargeback` preserva o Gift ativo (`manualAccess=true`); uma compra aprovada na Cakto ativa a assinatura paga (`manualAccess=false`, limpa `accessExpiresAt`/`accessExpiredAt`) e não religa automações de quem estava sem acesso. Detalhes em `PLANOS_E_COTAS.md` §3.1 e §6. |
+| **Admin nunca é alterado** | Admin não muda de plano, não é rebaixado e não perde acesso por webhook (e tem todos os recursos, incluindo exportação). Gift ativo (`manualAccess=true`) também é preservado na revogação. |
 
 ## 2. Arquitetura
 
@@ -199,10 +199,10 @@ estado não é sobrescrito (`IGNORED / stale-event`).
 
 | Grupo | Eventos | Ação |
 | --- | --- | --- |
-| **Ativação/renovação** | `purchase_approved`, `subscription_created`, `subscription_renewed`, `subscription_late_recovered` | aplica o plano do mapeamento local; `manualAccess=false` (se era Gift, passa a ser assinatura paga), `planSource=webhook`; cria conta se o comprador não existir |
+| **Ativação/renovação** | `purchase_approved`, `subscription_created`, `subscription_renewed`, `subscription_late_recovered` | aplica o plano do mapeamento local; `manualAccess=false` (se era Gift, passa a ser assinatura paga), `accessExpiresAt=null`, `accessExpiredAt=null`, `planExpiryNotifiedFor=null`, `planSource=webhook`; cria conta se o comprador não existir; não religa automações (se o usuário estava sem acesso, as regras são desligadas para reativação manual) |
 | **Cancelamento** | `subscription_paused`, `subscription_canceled` | assinatura `status=canceled`, `cancelAtPeriodEnd=true`; mantém o plano até o fim do período pago (o cron de expiração derruba depois) |
 | **Inadimplência** | `subscription_late`, `subscription_renewal_refused` | assinatura `status=past_due`; não revoga na hora |
-| **Revogação** | `refund`, `chargeback` | assinatura `canceled`; usuário volta para `free` = sem plano/sem acesso (preserva `manualAccess=true` e nunca altera admin) |
+| **Revogação** | `refund`, `chargeback` | assinatura `canceled`; usuário volta para `free` = sem plano/sem acesso, `accessExpiredAt=now`, `accessExpiresAt=null` e automações desligadas (preserva Gift ativo `manualAccess=true` e nunca altera admin) |
 | **Ignição (sem efeito)** | `checkout_abandonment`, `initiate_checkout`, `pix_gerado`, `boleto_gerado`, `picpay_gerado`, `purchase_refused`, `purchase_email_failed`, `refund_requested`, `dispute_defense_requested`, `smart_installment_refused`, `openfinance_nubank_gerado`, `oxxo_gerado`, `spei_gerado`, `pse_gerado`, `nequi_gerado`, `pix_expirado` | registra `IGNORED` (`not-actionable`) |
 | **Desconhecidos** | qualquer outro | registra `IGNORED` (`unsupported-event`) |
 
@@ -335,13 +335,18 @@ Os únicos planos concedíveis pelo webhook são os 3 planos pagos comercializad
 - **Efeitos no domínio** (reaproveitando `tb_users`, `tb_plans`, `tb_subscriptions`):
   - **Ativação/renovação:** valida plano pago ativo; se o e-mail não tem conta, cria usuário
     `inactive`, `emailVerified=false`, `plan=<plano do mapeamento>`, `manualAccess=false`,
+    `accessExpiresAt=null`, `accessExpiredAt=null`, `planExpiryNotifiedFor=null`,
     `planSource='webhook'`, hash de senha inutilizável e token de validação (30 min), envia
     e-mail de validação (`sendEmailVerificationEmail`) e avisa o admin. Ao validar o e-mail, a
     conta é ativada e uma nova senha forte é enviada por e-mail (`sendAccessCredentialsEmail`).
     Cria/atualiza assinatura
     `provider='cakto'`, `planType`, `status='active'`, `currentPeriodStart`/`currentPeriodEnd`,
     `cancelAtPeriodEnd=false`, `lastEventAt=eventAt`. Usuário não-admin recebe `plan`,
-    `manualAccess=false`, `planSource='webhook'`, `planUpdatedAt=now`. Admin tem a assinatura
+    `manualAccess=false`, `accessExpiresAt=null`, `accessExpiredAt=null`,
+    `planExpiryNotifiedFor=null`, `planSource='webhook'`, `planUpdatedAt=now`. Se o usuário
+    estava sem acesso ativo antes do pagamento (`wasInactive`: Gift vencido, assinatura vencida
+    ou conta nova), as automações são desligadas e precisam ser reativadas manualmente; numa
+    renovação de quem já estava ativo, as regras permanecem como estão. Admin tem a assinatura
     registrada, mas plano/acesso não mudam.
   - **Cancelamento:** exige conta e assinatura provisionadas (senão `FAILED / user-not-found` ou
     `FAILED / subscription-not-found`, reprocessável); aplica `canceled` + `cancelAtPeriodEnd=true`;
@@ -349,10 +354,12 @@ Os únicos planos concedíveis pelo webhook são os 3 planos pagos comercializad
   - **Inadimplência:** exige conta e assinatura (senão `FAILED` reprocessável); marca assinatura
     `past_due` sem revogar o plano.
   - **Estorno/chargeback:** admin é preservado (`IGNORED / admin-preserved`, intocado) e
-    `manualAccess=true` é preservado (`IGNORED / manual-access-preserved`); para usuário comum
-    exige assinatura provisionada (senão `FAILED / subscription-not-found`, reprocessável) e
-    então aplica assinatura `canceled` (`cancelAtPeriodEnd=false`) + revogação para `free` (sem
-    plano/sem acesso; `manualAccess=false`, `planSource='webhook'`).
+    Gift ativo com `manualAccess=true` é preservado (`IGNORED / manual-access-preserved`); para
+    usuário comum sem Gift ativo exige assinatura provisionada (senão
+    `FAILED / subscription-not-found`, reprocessável) e então aplica assinatura `canceled`
+    (`cancelAtPeriodEnd=false`) + revogação para `free` (sem plano/sem acesso;
+    `manualAccess=false`, `accessExpiresAt=null`, `accessExpiredAt=now`,
+    `planSource='webhook'`), desligando todas as automações do usuário.
   - **Ordenação:** só com timestamp explícito de ocorrência; `eventTime` mais antigo que
     `lastEventAt` → `IGNORED / stale-event`. Sem ocorrência explícita usa `receivedAt`/agora e não
     aplica stale.
@@ -432,7 +439,8 @@ eventos (incluindo `eventAt` só de campos de ocorrência), chave idempotente e 
 
 `API/tests/caktoProcessor.test.ts` cobre o núcleo `CaktoProcessorCore` com repositórios/deps em
 memória (sem MongoDB real): ativação (criação de conta pendente + assinatura + e-mail de validação aguardado), renovação,
-cancelamento, inadimplência, refund/chargeback, `manualAccess` preservado, admin preservado,
+cancelamento, inadimplência, refund/chargeback, Gift ativo preservado, admin preservado, `wasInactive`
+(pagamento após vencimento desliga automações; renovação de ativo mantém),
 `stale-event` (com e sem timestamp explícito), retry idempotente, claim perdido (no-op sem efeitos
 e `markResult` com token errado sem sobrescrita), ausência de mapeamento + retry após mapear,
 lock ocupado/concorrência sem duplicar assinatura, timeout/falha de e-mail sem falhar ativação e
