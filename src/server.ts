@@ -36,7 +36,7 @@ if (isProduction && /(^|:\/\/)(localhost|127\.0\.0\.1)(:|\/|$)/.test(env.APP_URL
 
 app.disable('x-powered-by')
 // Necessário para req.ip (rate limit) refletir o cliente real atrás do proxy
-// da Vercel/reverso. Configurável por TRUST_PROXY (padrão 1 salto).
+// reverso (nginx). Configurável por TRUST_PROXY (padrão 1 salto).
 app.set('trust proxy', env.TRUST_PROXY)
 // `credentials: true` é necessário para o cookie HttpOnly de nonce do OAuth da
 // Meta (POST /social-accounts/oauth/start cross-origin com credentials include).
@@ -76,7 +76,7 @@ app.use(
   }),
 )
 
-// Garante a conexão (inclusive em ambiente serverless, onde cada invocação é nova).
+// Garante a conexão e as migrações antes de entrar nas rotas.
 app.use(async (_req, _res, next) => {
   try {
     await connectDB()
@@ -129,6 +129,7 @@ const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
 
 app.use(errorHandler)
 
+// Compatibilidade com execução sem processo contínuo (produção = VPS Oracle Cloud).
 const isServerless = Boolean(process.env['VERCEL'])
 
 if (!isServerless) {
@@ -171,7 +172,7 @@ if (!isServerless) {
       }, 15 * 60 * 1000)
       caktoSweep.unref?.()
 
-      // Worker FIFO em MongoDB (lotes de 100). Em serverless, use /queue/cron.
+      // Worker FIFO em MongoDB (lotes de 100) no processo contínuo da VPS.
       if (env.QUEUE_WORKER_ENABLED) {
         startQueueWorker()
         // Worker dos disparos em lote: mesma fila MongoDB/FIFO, lotes de 100

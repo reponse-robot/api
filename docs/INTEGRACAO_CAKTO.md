@@ -13,8 +13,8 @@
 | **Registro completo** | Comprador sem conta é criado com o plano pago, `status=inactive`, `emailVerified=false`, `planSource=webhook`, e recebe e-mail de validação (`/validate?token=...`). Ao validar o e-mail, a conta é ativada e um novo e-mail com a senha gerada (`sendAccessCredentialsEmail`) é enviado. |
 | **LGPD / minimização** | Persistimos apenas a allowlist sanitizada: sem `secret`, documento (CPF/CNPJ), telefone, endereço, nascimento ou bloco de cartão/meio de pagamento. E-mail/nome são mantidos para correlação e suporte; retenção configurável. |
 | **Idempotência** | Chave única derivada por evento/pedido em `tb_caktoEvents.providerEventKey`. Reentregas e "Reprocessar" não duplicam concessão. |
-| **Gift (cortesia)** | `manualAccess=true` concede um dos planos pagos sem cobrança, sem expiração e fora do catálogo/vitrine. A revogação por `refund`/`chargeback` preserva o Gift; uma compra aprovada na Cakto ativa a assinatura paga e converte o Gift em assinatura normal (`manualAccess=false`). Detalhes em `PLANOS_E_COTAS.md` §3.1. |
-| **Admin nunca é alterado** | Admin não muda de plano, não é rebaixado e não perde acesso por webhook (e tem todos os recursos, incluindo exportação). `manualAccess=true` (Gift) também é preservado na revogação. |
+| **Gift (cortesia)** | `manualAccess=true` concede um dos planos pagos com validade em dias (`accessExpiresAt`, padrão 90), sem cobrança e fora do catálogo/vitrine. Ao vencer, bloqueia o acesso, desliga as automações e envia aviso por e-mail; a revogação por `refund`/`chargeback` preserva o Gift ativo (`manualAccess=true`); uma compra aprovada na Cakto ativa a assinatura paga (`manualAccess=false`, limpa `accessExpiresAt`/`accessExpiredAt`) e não religa automações de quem estava sem acesso. Detalhes em `PLANOS_E_COTAS.md` §3.1 e §6. |
+| **Admin nunca é alterado** | Admin não muda de plano, não é rebaixado e não perde acesso por webhook (e tem todos os recursos, incluindo exportação). Gift ativo (`manualAccess=true`) também é preservado na revogação. |
 
 ## 2. Arquitetura
 
@@ -199,10 +199,10 @@ estado não é sobrescrito (`IGNORED / stale-event`).
 
 | Grupo | Eventos | Ação |
 | --- | --- | --- |
-| **Ativação/renovação** | `purchase_approved`, `subscription_created`, `subscription_renewed`, `subscription_late_recovered` | aplica o plano do mapeamento local; `manualAccess=false` (se era Gift, passa a ser assinatura paga), `planSource=webhook`; cria conta se o comprador não existir |
+| **Ativação/renovação** | `purchase_approved`, `subscription_created`, `subscription_renewed`, `subscription_late_recovered` | aplica o plano do mapeamento local; `manualAccess=false` (se era Gift, passa a ser assinatura paga), `accessExpiresAt=null`, `accessExpiredAt=null`, `planExpiryNotifiedFor=null`, `planSource=webhook`; cria conta se o comprador não existir; não religa automações (se o usuário estava sem acesso, as regras são desligadas para reativação manual) |
 | **Cancelamento** | `subscription_paused`, `subscription_canceled` | assinatura `status=canceled`, `cancelAtPeriodEnd=true`; mantém o plano até o fim do período pago (o cron de expiração derruba depois) |
 | **Inadimplência** | `subscription_late`, `subscription_renewal_refused` | assinatura `status=past_due`; não revoga na hora |
-| **Revogação** | `refund`, `chargeback` | assinatura `canceled`; usuário volta para `free` = sem plano/sem acesso (preserva `manualAccess=true` e nunca altera admin) |
+| **Revogação** | `refund`, `chargeback` | assinatura `canceled`; usuário volta para `free` = sem plano/sem acesso, `accessExpiredAt=now`, `accessExpiresAt=null` e automações desligadas (preserva Gift ativo `manualAccess=true` e nunca altera admin) |
 | **Ignição (sem efeito)** | `checkout_abandonment`, `initiate_checkout`, `pix_gerado`, `boleto_gerado`, `picpay_gerado`, `purchase_refused`, `purchase_email_failed`, `refund_requested`, `dispute_defense_requested`, `smart_installment_refused`, `openfinance_nubank_gerado`, `oxxo_gerado`, `spei_gerado`, `pse_gerado`, `nequi_gerado`, `pix_expirado` | registra `IGNORED` (`not-actionable`) |
 | **Desconhecidos** | qualquer outro | registra `IGNORED` (`unsupported-event`) |
 
@@ -263,7 +263,7 @@ Schema `tb_caktoMappings`:
 
 **Mapeamentos padrão dos planos DMGo (20/12/2026):**
 
-No boot (e no primeiro request em serverless), `ensureDefaultCaktoMappings()` insere os
+No boot (e antes das rotas em cada request), `ensureDefaultCaktoMappings()` insere os
 mapeamentos abaixo **uma única vez por banco**, controlado pelo marcador
 `cakto-default-mappings-dmgo-v1` em `tb_appMigrations`. Se o admin editar, desativar ou excluir
 um mapeamento depois, o boot não recria nem sobrescreve. Cadastramos `offer` **e** `product`
@@ -295,15 +295,16 @@ Os únicos planos concedíveis pelo webhook são os 3 planos pagos comercializad
 (`criador`), **Pro** (`pro`) e **Agência** (`agencia`). O `free` é apenas o sentinela interno de
 "sem plano / sem acesso" e nunca é concedido por webhook.
 
-## 6. Processamento, fila e serverless
+## 6. Processamento e fila
 
 - O webhook registra os eventos (`status=RECEIVED`), enfileira os novos na fila FIFO em memória
   (`CaktoProcessor.enqueueMany`) e responde `200` com `{ received, created, duplicates }`. Em
   lote (Webhook V2), se a persistência falhar no item k, os IDs dos itens anteriores já criados
   são enfileirados antes da resposta `500` (não ficam `RECEIVED` sem processamento).
-- Em servidor fixo: a fila drena em background (1 evento por vez); no boot há `sweep` de eventos
-  `RECEIVED` e a cada 15 minutos outro sweep; o expurgo de retenção roda no boot e 1×/dia.
-- Em serverless (`VERCEL`/`AWS_LAMBDA_FUNCTION_NAME`): após registrar, o handler aguarda a fila
+- Em produção (VPS Oracle Cloud): a fila drena em background (1 evento por vez); no boot há
+  `sweep` de eventos `RECEIVED` e a cada 15 minutos outro sweep; o expurgo de retenção roda no
+  boot e 1×/dia.
+- Em ambiente sem processo contínuo (`VERCEL`/`AWS_LAMBDA_FUNCTION_NAME`): após registrar, o handler aguarda a fila
   drenar por até 5s (para o processamento concluir antes do congelamento), o que cobre o
   processamento e o envio de credenciais aguardado com timeout de até 4s. O que ficar `RECEIVED`
   pode ser processado pelo endpoint admin `POST /api/v1/payments/cakto/process` (botão
@@ -328,19 +329,24 @@ Os únicos planos concedíveis pelo webhook são os 3 planos pagos comercializad
 - **E-mail de validação (auto-provisionamento):** ao criar a conta pendente, o envio do e-mail de
   validação (`sendEmailVerificationEmail`) é aguardado dentro do processamento com timeout curto
   de 4s (`Promise.race`); timeout/erro apenas registra log/status e **não** falha a ativação. Como
-  o processamento só conclui `PROCESSED` depois disso, o `whenIdle` do webhook/serverless e o
+  o processamento só conclui `PROCESSED` depois disso, o `whenIdle` do webhook/ambiente sem processo contínuo e o
   `process`/`retry` do admin também aguardam o envio (ou o timeout). A senha só é gerada e
   enviada após `POST /auth/verify-email`.
 - **Efeitos no domínio** (reaproveitando `tb_users`, `tb_plans`, `tb_subscriptions`):
   - **Ativação/renovação:** valida plano pago ativo; se o e-mail não tem conta, cria usuário
     `inactive`, `emailVerified=false`, `plan=<plano do mapeamento>`, `manualAccess=false`,
+    `accessExpiresAt=null`, `accessExpiredAt=null`, `planExpiryNotifiedFor=null`,
     `planSource='webhook'`, hash de senha inutilizável e token de validação (30 min), envia
     e-mail de validação (`sendEmailVerificationEmail`) e avisa o admin. Ao validar o e-mail, a
     conta é ativada e uma nova senha forte é enviada por e-mail (`sendAccessCredentialsEmail`).
     Cria/atualiza assinatura
     `provider='cakto'`, `planType`, `status='active'`, `currentPeriodStart`/`currentPeriodEnd`,
     `cancelAtPeriodEnd=false`, `lastEventAt=eventAt`. Usuário não-admin recebe `plan`,
-    `manualAccess=false`, `planSource='webhook'`, `planUpdatedAt=now`. Admin tem a assinatura
+    `manualAccess=false`, `accessExpiresAt=null`, `accessExpiredAt=null`,
+    `planExpiryNotifiedFor=null`, `planSource='webhook'`, `planUpdatedAt=now`. Se o usuário
+    estava sem acesso ativo antes do pagamento (`wasInactive`: Gift vencido, assinatura vencida
+    ou conta nova), as automações são desligadas e precisam ser reativadas manualmente; numa
+    renovação de quem já estava ativo, as regras permanecem como estão. Admin tem a assinatura
     registrada, mas plano/acesso não mudam.
   - **Cancelamento:** exige conta e assinatura provisionadas (senão `FAILED / user-not-found` ou
     `FAILED / subscription-not-found`, reprocessável); aplica `canceled` + `cancelAtPeriodEnd=true`;
@@ -348,10 +354,12 @@ Os únicos planos concedíveis pelo webhook são os 3 planos pagos comercializad
   - **Inadimplência:** exige conta e assinatura (senão `FAILED` reprocessável); marca assinatura
     `past_due` sem revogar o plano.
   - **Estorno/chargeback:** admin é preservado (`IGNORED / admin-preserved`, intocado) e
-    `manualAccess=true` é preservado (`IGNORED / manual-access-preserved`); para usuário comum
-    exige assinatura provisionada (senão `FAILED / subscription-not-found`, reprocessável) e
-    então aplica assinatura `canceled` (`cancelAtPeriodEnd=false`) + revogação para `free` (sem
-    plano/sem acesso; `manualAccess=false`, `planSource='webhook'`).
+    Gift ativo com `manualAccess=true` é preservado (`IGNORED / manual-access-preserved`); para
+    usuário comum sem Gift ativo exige assinatura provisionada (senão
+    `FAILED / subscription-not-found`, reprocessável) e então aplica assinatura `canceled`
+    (`cancelAtPeriodEnd=false`) + revogação para `free` (sem plano/sem acesso;
+    `manualAccess=false`, `accessExpiresAt=null`, `accessExpiredAt=now`,
+    `planSource='webhook'`), desligando todas as automações do usuário.
   - **Ordenação:** só com timestamp explícito de ocorrência; `eventTime` mais antigo que
     `lastEventAt` → `IGNORED / stale-event`. Sem ocorrência explícita usa `receivedAt`/agora e não
     aplica stale.
@@ -410,10 +418,10 @@ A aba exibe, além da fila FIFO:
 - **Fallback `secret` do corpo:** controlável por `CAKTO_ALLOW_BODY_SECRET`; default `true` em
   desenvolvimento e **`false` em `PRODUCTION`**. Quando há headers de assinatura na requisição, o
   HMAC precisa ser válido (não há fallback para o corpo).
-- **Serverless:** o processamento em background não é garantido após a resposta; o handler aguarda
-  a fila por até 5s e o admin tem `POST /process`/**Reprocessar** para pendências. Não há cron
-  Cakto no `vercel.json` nesta entrega.
-- **Retenção:** o expurgo automático roda no boot e 1×/dia em servidor fixo; em serverless, use
+- **Sem processo contínuo (ex.: serverless):** o processamento em background não é garantido
+  após a resposta; o handler aguarda a fila por até 5s e o admin tem `POST /process`/**Reprocessar**
+  para pendências. Não há cron Cakto dedicado; em produção o sweep roda no processo da VPS.
+- **Retenção:** o expurgo automático roda no boot e 1×/dia no processo contínuo; fora dele, use
   exclusão em massa (`/events/delete` com `olderThanDays`) ou agende uma chamada admin. `0` desliga
   o expurgo.
 - **Sem `simulate`:** não foi implementado endpoint de simulação; para testar localmente use a
@@ -431,7 +439,8 @@ eventos (incluindo `eventAt` só de campos de ocorrência), chave idempotente e 
 
 `API/tests/caktoProcessor.test.ts` cobre o núcleo `CaktoProcessorCore` com repositórios/deps em
 memória (sem MongoDB real): ativação (criação de conta pendente + assinatura + e-mail de validação aguardado), renovação,
-cancelamento, inadimplência, refund/chargeback, `manualAccess` preservado, admin preservado,
+cancelamento, inadimplência, refund/chargeback, Gift ativo preservado, admin preservado, `wasInactive`
+(pagamento após vencimento desliga automações; renovação de ativo mantém),
 `stale-event` (com e sem timestamp explícito), retry idempotente, claim perdido (no-op sem efeitos
 e `markResult` com token errado sem sobrescrita), ausência de mapeamento + retry após mapear,
 lock ocupado/concorrência sem duplicar assinatura, timeout/falha de e-mail sem falhar ativação e

@@ -61,14 +61,43 @@ export interface CaktoUserRecord {
   type?: string | null
   plan?: string | null
   manualAccess?: boolean | null
+  /** Fim da validade do Gift (se houver). */
+  accessExpiresAt?: Date | string | null
 }
 
 export interface CaktoSubscriptionRecord {
   id: string
   userId: string
   planType: string
+  status?: string | null
+  currentPeriodEnd?: Date | string | null
+  cancelAtPeriodEnd?: boolean | null
   lastEventAt?: Date | string | null
   externalSubscriptionId?: string | null
+}
+
+/** O usuário tinha acesso ativo imediatamente antes desta ativação? */
+export function hadActiveAccessBeforePayment(
+  user: CaktoUserRecord,
+  subscription: CaktoSubscriptionRecord | null,
+  now: Date,
+): boolean {
+  if (user.type === 'admin') return true
+  if (user.manualAccess === true) {
+    const giftEnd = user.accessExpiresAt ? new Date(user.accessExpiresAt) : null
+    return giftEnd === null || Number.isNaN(giftEnd.getTime()) || giftEnd.getTime() > now.getTime()
+  }
+  if (!subscription) return false
+  const periodEnd = subscription.currentPeriodEnd ? new Date(subscription.currentPeriodEnd) : null
+  const endMs = periodEnd && !Number.isNaN(periodEnd.getTime()) ? periodEnd.getTime() : null
+  if (subscription.status === 'canceled') {
+    return subscription.cancelAtPeriodEnd === true && endMs !== null && endMs > now.getTime()
+  }
+  if (!subscription.status || !['active', 'trialing', 'past_due'].includes(subscription.status)) {
+    return false
+  }
+  const GRACE_MS = 24 * 60 * 60 * 1000
+  return endMs !== null && endMs + GRACE_MS > now.getTime()
 }
 
 export interface CaktoCreatedUserResult {
@@ -130,7 +159,12 @@ export interface CaktoProcessorDeps {
     findByEmail(email: string): Promise<CaktoUserRecord | null>
     findById(id: string): Promise<CaktoUserRecord | null>
     create(input: { email: string; name: string; plan: string }): Promise<CaktoCreatedUserResult>
-    updatePlan(id: string, plan: string, now: Date): Promise<void>
+    updatePlan(
+      id: string,
+      plan: string,
+      now: Date,
+      options?: { wasInactive?: boolean },
+    ): Promise<void>
     updatePlanSource(id: string, now: Date): Promise<void>
     downgradeToFree(id: string, now: Date): Promise<void>
   }
@@ -476,6 +510,10 @@ export class CaktoProcessorCore {
     if (isExplicitStaleEvent(existing, eventTime, hasExplicitEventTime)) {
       return { status: CAKTO_EVENT_STATUS.IGNORED, reason: 'stale-event', planCode: plan }
     }
+    // Pagamento de quem estava sem acesso: ao ativar o plano, as automações
+    // continuam desligadas (o usuário precisa religá-las manualmente). Em
+    // renovação de quem já estava ativo, elas permanecem como estão.
+    const wasInactive = !hadActiveAccessBeforePayment(user, existing, now)
 
     const start = parseCaktoDate(payload, 'subscription.start_date') ?? eventTime
     const end = parseCaktoDate(payload, 'subscription.next_payment_date', 'next_payment_date') ?? addMonth(start)
@@ -508,7 +546,7 @@ export class CaktoProcessorCore {
 
     const isAdmin = user.type === 'admin'
     if (!isAdmin) {
-      await this.deps.users.updatePlan(user.id, plan, now)
+      await this.deps.users.updatePlan(user.id, plan, now, { wasInactive })
     }
 
     if (created) {

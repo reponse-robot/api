@@ -32,7 +32,7 @@ router.post(
   }),
 )
 
-/** Disparo por cron externo (Vercel Cron etc.), autenticado pelo segredo. */
+/** Disparo por cron externo, autenticado pelo segredo. */
 router.post(
   '/expire-cron',
   asyncHandler(async (req: Request, res: Response) => {

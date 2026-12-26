@@ -89,6 +89,7 @@ export default class DashboardController {
         isAdmin: access.isAdmin,
         isGift: access.isGift,
         expired: access.expired,
+        expiresAt: access.expiresAt,
         source: access.source,
         subscriptionStatus: access.subscriptionStatus,
         currentPeriodEnd: access.currentPeriodEnd,

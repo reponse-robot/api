@@ -21,7 +21,7 @@ import {
   type QuotaState,
 } from '../../constants/planAccess.ts'
 
-const GRACE_MS = 24 * 60 * 60 * 1000
+export const SUBSCRIPTION_GRACE_MS = 24 * 60 * 60 * 1000
 
 export interface PlanAccess {
   /** Plano efetivo para acesso (vira `free` = sem plano quando não há assinatura válida). */
@@ -31,10 +31,12 @@ export interface PlanAccess {
   planName: string | null
   isPaid: boolean
   isAdmin: boolean
-  /** Plano concedido como cortesia (Gift) pelo admin: não expira e não é revogado por estorno. */
+  /** Plano concedido como cortesia (Gift) pelo admin: expira em `expiresAt` se definido. */
   isGift: boolean
-  /** Assinatura paga vencida/ausente: sem acesso até regularizar/renovar. */
+  /** Assinatura paga vencida/ausente ou Gift expirado: sem acesso até renovar. */
   expired: boolean
+  /** Data de vencimento do acesso (Gift ou assinatura), quando houver. */
+  expiresAt: Date | null
   resources: PlanResources
   canExport: boolean
   source: 'default' | 'admin' | 'webhook' | 'unknown'
@@ -64,7 +66,7 @@ export function subscriptionGrantsAccess(subscription: ISubscription | null, now
 
   if (!['active', 'trialing', 'past_due'].includes(subscription.status)) return false
   if (!periodEnd) return false
-  return periodEnd.getTime() + GRACE_MS > now.getTime()
+  return periodEnd.getTime() + SUBSCRIPTION_GRACE_MS > now.getTime()
 }
 
 function allowAll(resources: PlanResources): PlanResources {
@@ -87,6 +89,7 @@ function allowAll(resources: PlanResources): PlanResources {
  */
 export async function getPlanAccess(userId: string): Promise<PlanAccess> {
   const period = currentMonth()
+  const now = new Date()
   const user = await tb_users.findOne({ id: userId }).lean()
   if (!user) {
     const resources = defaultResourcesForPlan(NO_PLAN_CODE)
@@ -98,6 +101,7 @@ export async function getPlanAccess(userId: string): Promise<PlanAccess> {
       isAdmin: false,
       isGift: false,
       expired: false,
+      expiresAt: null,
       resources,
       canExport: false,
       source: 'unknown',
@@ -150,7 +154,11 @@ export async function getPlanAccess(userId: string): Promise<PlanAccess> {
     }
   }
 
-  if (isAdmin) {
+  // Conta desativada/pendente (status blocked/inactive) não usa recursos,
+  // mesmo que ainda tenha plano, assinatura ou privilégio administrativo.
+  const suspended = user.status === 'blocked' || user.status === 'inactive'
+
+  if (isAdmin && !suspended) {
     // Admin nunca paga e tem TODOS os recursos liberados (inclui exportação).
     const resources = allowAll(planResources)
     // Mesmo que o admin esteja no sentinela `free` ou em plano sem cota,
@@ -167,6 +175,7 @@ export async function getPlanAccess(userId: string): Promise<PlanAccess> {
         isAdmin: true,
         isGift: false,
         expired: false,
+        expiresAt: null,
         resources,
         canExport: true,
         source: 'admin',
@@ -180,9 +189,15 @@ export async function getPlanAccess(userId: string): Promise<PlanAccess> {
 
   const paid = isPaidPlan(billingPlan)
   const manual = user.manualAccess === true
-  const validSubscription = subscriptionGrantsAccess(subscription)
+  const accessExpiresAt = user.accessExpiresAt ? new Date(user.accessExpiresAt) : null
+  // `accessExpiresAt` só é gravado em Gift: mesmo depois que a rotina zera
+  // `manualAccess`, a data vencida continua indicando Gift expirado.
+  const giftExpired =
+    paid && accessExpiresAt !== null && accessExpiresAt.getTime() <= now.getTime()
+  const giftActive = paid && manual && !giftExpired
+  const validSubscription = !suspended && subscriptionGrantsAccess(subscription, now)
 
-  if (paid && (manual || validSubscription)) {
+  if (paid && !suspended && (giftActive || validSubscription)) {
     return withUsage(
       {
         plan: billingPlan,
@@ -190,8 +205,13 @@ export async function getPlanAccess(userId: string): Promise<PlanAccess> {
         planName,
         isPaid: true,
         isAdmin: false,
-        isGift: manual,
+        isGift: giftActive,
         expired: false,
+        expiresAt: giftActive
+          ? accessExpiresAt
+          : subscription?.currentPeriodEnd
+            ? new Date(subscription.currentPeriodEnd)
+            : null,
         resources: planResources,
         canExport: planResources.exportData === true,
         source: user.planSource ?? 'default',
@@ -203,8 +223,8 @@ export async function getPlanAccess(userId: string): Promise<PlanAccess> {
     )
   }
 
-  // Sem plano OU plano pago sem pagamento válido (vencido/revogado):
-  // paywall total — nenhum recurso, cota 0, 0 contas. Não existe Free.
+  // Sem plano OU plano pago sem pagamento válido (vencido/revogado) OU Gift
+  // expirado: paywall total — nenhum recurso, cota 0, 0 contas. Não existe Free.
   return withUsage(
     {
       plan: NO_PLAN_CODE,
@@ -212,8 +232,13 @@ export async function getPlanAccess(userId: string): Promise<PlanAccess> {
       planName: 'Sem plano',
       isPaid: false,
       isAdmin: false,
-      isGift: false,
-      expired: paid,
+      isGift: !suspended && giftExpired,
+      expired: !suspended && (paid || Boolean(user.accessExpiredAt) || giftExpired),
+      expiresAt: giftExpired || giftActive
+        ? accessExpiresAt
+        : subscription?.currentPeriodEnd
+          ? new Date(subscription.currentPeriodEnd)
+          : accessExpiresAt,
       resources: defaultResourcesForPlan(NO_PLAN_CODE),
       canExport: false,
       source: user.planSource ?? 'default',

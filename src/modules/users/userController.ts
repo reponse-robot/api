@@ -17,6 +17,8 @@ import tb_usagePeriods from '../../domains/schemas/tb_usagePeriods.ts'
 import { authUserId, bool, isEmail, sendData, sendError, str } from '../../helpers/http.ts'
 import { toPublicUser } from '../auth/authService.ts'
 import { isPaidPlan, normalizePlanCode, planLabel } from '../../constants/planAccess.ts'
+import { subscriptionGrantsAccess } from '../plans/planAccessService.ts'
+import { deactivateUserAutomations } from '../plans/subscriptionExpirationService.ts'
 import {
   isEmailConfigured,
   notifyAdmin,
@@ -38,6 +40,9 @@ interface UserRecord {
   emailVerified?: boolean
   plan?: string
   manualAccess?: boolean
+  accessExpiresAt?: Date | null
+  accessExpiredAt?: Date | null
+  planExpiryNotifiedFor?: Date | null
   planSource?: string
   planUpdatedAt?: Date
   weeklyEmailEnabled?: boolean
@@ -88,15 +93,82 @@ async function planExists(plan: string): Promise<boolean> {
 
 /**
  * Código interno do pseudo-plano Gift no painel admin. Não existe em
- * `tb_plans` nem no catálogo de vendas: equivale ao Pro (`pro`) com
- * `manualAccess=true` e sem acesso administrativo (`type=user`).
+ * `tb_plans` nem no catálogo de vendas: o admin escolhe qual plano pago o
+ * Gift espelha (Criador, Pro ou Agência) e por quantos dias vale.
  */
 const GIFT_PLAN_CODE = 'gift'
+const GIFT_DEFAULT_DAYS = 90
+const GIFT_MAX_DAYS = 3650
 
-function parseAdminPlanInput(raw: unknown): { plan: string; giftPlan: boolean } {
-  const code = normalizePlanCode(str(raw))
-  if (code === GIFT_PLAN_CODE) return { plan: 'pro', giftPlan: true }
-  return { plan: code, giftPlan: false }
+/**
+ * Resolve o plano enviado pelo admin. Além do pseudo-plano `gift` (legado,
+ * espelha Pro), aceita `gift: true` + `giftPlan` com o plano pago espelhado
+ * (criador/pro/agencia). Retorna erro se o Gift apontar para um plano inválido.
+ */
+function resolveAdminPlanInput(body: Record<string, unknown>): {
+  plan: string
+  giftPlan: boolean
+  error: string | null
+} {
+  const rawPlan = normalizePlanCode(str(body['plan']))
+  const rawGiftPlan = str(body['giftPlan']).trim().toLowerCase()
+  if (rawPlan === GIFT_PLAN_CODE) {
+    if (!rawGiftPlan) return { plan: 'pro', giftPlan: true, error: null }
+    const mirror = normalizePlanCode(rawGiftPlan)
+    if (!isPaidPlan(mirror)) {
+      return { plan: mirror, giftPlan: true, error: 'Escolha um plano pago para o Gift.' }
+    }
+    return { plan: mirror, giftPlan: true, error: null }
+  }
+  return { plan: rawPlan, giftPlan: false, error: null }
+}
+
+/** Lê `giftDays`: ausente = não informado; 0/null = sem expiração; 1..3650 = dias. */
+function parseGiftDaysInput(raw: unknown): {
+  provided: boolean
+  days: number | null
+  error: string | null
+} {
+  if (raw === undefined || raw === null || raw === '') {
+    return { provided: false, days: null, error: null }
+  }
+  const value = typeof raw === 'number' ? raw : Number(str(raw))
+  if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0 || value > GIFT_MAX_DAYS) {
+    return {
+      provided: true,
+      days: null,
+      error: `Informe os dias de validade do Gift (1 a ${GIFT_MAX_DAYS}; 0 = sem expiração).`,
+    }
+  }
+  return { provided: true, days: value === 0 ? null : value, error: null }
+}
+
+function expiryFromDays(days: number, now = new Date()): Date {
+  return new Date(now.getTime() + days * 24 * 60 * 60 * 1000)
+}
+
+/** Garante que automações fiquem desligadas quando o usuário perde o acesso. */
+async function deactivateAutomationsIfNoAccess(userId: string): Promise<void> {
+  const user = await tb_users.findOne({ id: userId }).lean()
+  if (!user) return
+  if (user.status === 'blocked' || user.status === 'inactive') {
+    await deactivateUserAutomations(userId)
+    return
+  }
+  // Admin ativo nunca é bloqueado por plano.
+  if (user.type === 'admin') return
+  const planPaid = isPaidPlan(user.plan)
+  const now = Date.now()
+  const giftActive =
+    user.manualAccess === true &&
+    planPaid &&
+    (!user.accessExpiresAt || new Date(user.accessExpiresAt).getTime() > now)
+  if (giftActive) return
+  if (planPaid) {
+    const subscription = await tb_subscriptions.findOne({ userId }).sort({ createdAt: -1 }).lean()
+    if (subscriptionGrantsAccess(subscription, new Date(now))) return
+  }
+  await deactivateUserAutomations(userId)
 }
 
 /** Ordem dos planos para classificar mudança como upgrade ou downgrade. */
@@ -111,13 +183,25 @@ function classifyPlanChange(previous: string, next: string): string | null {
 
 function toAdminUser(user: UserRecord) {
   const type = user.type ?? (user as { role?: 'user' | 'admin' }).role ?? 'user'
+  const manualAccess = type !== 'admin' && user.manualAccess === true
+  const accessExpiresAt = user.accessExpiresAt ? new Date(user.accessExpiresAt) : null
+  // `accessExpiresAt` só é gravado em Gift, então uma data passada indica
+  // Gift vencido mesmo depois que a rotina zera `manualAccess`.
+  const giftExpired =
+    type !== 'admin' &&
+    accessExpiresAt !== null &&
+    accessExpiresAt.getTime() <= Date.now()
   return {
     ...toPublicUser(user),
     status: user.status === 'blocked' ? 'blocked' : user.status === 'inactive' ? 'inactive' : 'active',
     emailVerified: user.emailVerified !== false,
-    // Gift / cortesia: plano liberado manualmente pelo admin, sem assinatura.
+    // Gift / cortesia: plano liberado manualmente pelo admin, com expiração.
     // Administrador nunca é Gift (tem acesso total próprio).
-    manualAccess: type !== 'admin' && user.manualAccess === true,
+    manualAccess,
+    isGift: manualAccess || giftExpired,
+    giftExpired,
+    accessExpiresAt: accessExpiresAt ? accessExpiresAt.toISOString() : null,
+    accessExpiredAt: user.accessExpiredAt ? new Date(user.accessExpiredAt).toISOString() : null,
     createdAt: user.createdAt,
   }
 }
@@ -290,12 +374,15 @@ export default class UserController {
   static async create(req: Request, res: Response): Promise<Response> {
     const name = str(req.body['name'])
     const email = str(req.body['email']).toLowerCase()
-    const planInput = parseAdminPlanInput(req.body['plan'])
+    const planInput = resolveAdminPlanInput(req.body)
+    if (planInput.error) return sendError(res, 400, planInput.error)
     const plan = planInput.plan
     const giftPlan = planInput.giftPlan
+    const giftDays = parseGiftDaysInput(req.body['giftDays'])
+    if (giftDays.error) return sendError(res, 400, giftDays.error)
     let type: 'user' | 'admin' = str(req.body['type']) === 'admin' ? 'admin' : 'user'
-    // Gift (Pro) nunca tem acesso administrativo.
-    if (giftPlan) type = 'user'
+    // Gift (cortesia) nunca tem acesso administrativo.
+    if (giftPlan || (plan !== 'free' && bool(req.body['gift'], false))) type = 'user'
 
     if (name.length < 2) return sendError(res, 400, 'Informe o nome do usuário.')
     if (!isEmail(email)) return sendError(res, 400, 'Informe um e-mail válido.')
@@ -305,9 +392,17 @@ export default class UserController {
     const existing = await tb_users.findOne({ email }).lean()
     if (existing) return sendError(res, 409, 'Já existe uma conta com este e-mail.')
 
-    // O plano atribuído pelo admin é Gift (cortesia, não expira) por padrão;
-    // `gift: false` cria um usuário que precisará de assinatura paga para acessar.
-    const gift = plan !== 'free' && (giftPlan || bool(req.body['gift'], true))
+    // O plano atribuído pelo admin é Gift (cortesia com validade em dias) por
+    // padrão; `gift: false` cria um usuário que precisará de assinatura paga.
+    // Admin nunca recebe validade de Gift (não é cortesia).
+    const gift = type !== 'admin' && plan !== 'free' && (giftPlan || bool(req.body['gift'], true))
+    const accessExpiresAt = gift
+      ? giftDays.provided
+        ? giftDays.days === null
+          ? null
+          : expiryFromDays(giftDays.days)
+        : expiryFromDays(GIFT_DEFAULT_DAYS)
+      : null
 
     // A conta nasce pendente: só é ativada quando o usuário valida o e-mail.
     // Nenhuma senha utilizável é criada agora; a senha é gerada e enviada por
@@ -329,6 +424,9 @@ export default class UserController {
       emailVerificationTokenHash: verificationTokenHash,
       emailVerificationExpires: verificationExpires,
       manualAccess: type !== 'admin' && gift,
+      accessExpiresAt,
+      accessExpiredAt: null,
+      planExpiryNotifiedFor: null,
       planSource: 'admin',
       planUpdatedAt: new Date(),
     })
@@ -407,24 +505,37 @@ export default class UserController {
       patch['resetTokenExpires'] = null
     }
 
+    const giftDaysInput = parseGiftDaysInput(req.body['giftDays'])
+    if (giftDaysInput.error) return sendError(res, 400, giftDaysInput.error)
+
     if ('plan' in req.body) {
-      const planInput = parseAdminPlanInput(req.body['plan'])
+      const planInput = resolveAdminPlanInput(req.body)
+      if (planInput.error) return sendError(res, 400, planInput.error)
       const plan = planInput.plan
       const giftPlan = planInput.giftPlan
       if (!(await planExists(plan))) return sendError(res, 400, 'Informe um plano válido.')
       if (giftPlan && userId === req.auth?.sub) {
         return sendError(res, 400, 'Você não pode remover o próprio acesso de administrador.')
       }
+      const now = new Date()
       const previousPlan = normalizePlanCode(String(found.plan ?? 'free'))
       const planChanged = plan !== previousPlan
-      const previousGift = found.manualAccess === true
-      // Gift (cortesia): explícito em `gift` ou no pseudo-plano `gift`;
+      const previousGiftExpiresAt = found.accessExpiresAt ? new Date(found.accessExpiresAt) : null
+      const previousGiftExpired =
+        previousPlan !== 'free' &&
+        previousGiftExpiresAt !== null &&
+        previousGiftExpiresAt.getTime() <= now.getTime()
+      // Um Gift já vencido continua sendo Gift (com a mesma data passada) até
+      // o admin informar novos dias ou outro plano.
+      const previousGift =
+        previousPlan !== 'free' && (found.manualAccess === true || previousGiftExpired)
+      // Gift (cortesia): pseudo-plano `gift`/`giftPlan`, flag `gift` explícita;
       // se omitido, preserva o status atual ao editar o mesmo plano e marca
       // como Gift ao trocar de plano.
       const giftRequested = giftPlan
-        ? true
+        ? plan !== 'free'
         : 'gift' in req.body
-          ? bool(req.body['gift'], false)
+          ? plan !== 'free' && bool(req.body['gift'], false)
           : planChanged
             ? plan !== 'free'
             : previousGift
@@ -443,14 +554,92 @@ export default class UserController {
       patch['plan'] = plan
       patch['manualAccess'] = manualAccess
       patch['planSource'] = 'admin'
-      patch['planUpdatedAt'] = new Date()
-      if (giftPlan) patch['type'] = 'user'
+      patch['planUpdatedAt'] = now
+      if (manualAccess) {
+        if (giftDaysInput.provided) {
+          // Novos dias: recalcula a validade e encerra o estado de vencido.
+          patch['accessExpiresAt'] =
+            giftDaysInput.days === null ? null : expiryFromDays(giftDaysInput.days, now)
+          patch['accessExpiredAt'] = null
+          patch['planExpiryNotifiedFor'] = null
+        } else if (previousGift) {
+          // Mantém a data de expiração atual (edição sem informar novos dias).
+          patch['accessExpiresAt'] = previousGiftExpiresAt
+          patch['accessExpiredAt'] = previousGiftExpired
+            ? (found.accessExpiredAt ?? now)
+            : null
+        } else {
+          patch['accessExpiresAt'] = expiryFromDays(GIFT_DEFAULT_DAYS, now)
+          patch['accessExpiredAt'] = null
+          patch['planExpiryNotifiedFor'] = null
+        }
+      } else if (plan === 'free' && !planChanged && found.accessExpiredAt) {
+        // Edição comum de quem já estava sem plano por vencimento: preserva o
+        // estado "Plano vencido" (modal/aviso continuam fazendo sentido).
+        patch['accessExpiresAt'] = previousGiftExpiresAt
+        patch['accessExpiredAt'] = found.accessExpiredAt
+      } else {
+        patch['accessExpiresAt'] = null
+        patch['accessExpiredAt'] = null
+        patch['planExpiryNotifiedFor'] = null
+      }
+      if (giftPlan || (manualAccess && bool(req.body['gift'], false))) patch['type'] = 'user'
     } else if ('gift' in req.body) {
+      const now = new Date()
       const previousPlan = normalizePlanCode(String(found.plan ?? 'free'))
+      const previousGiftExpiresAt = found.accessExpiresAt ? new Date(found.accessExpiresAt) : null
+      const previousGiftExpired =
+        previousPlan !== 'free' &&
+        previousGiftExpiresAt !== null &&
+        previousGiftExpiresAt.getTime() <= now.getTime()
+      const previousGift =
+        previousPlan !== 'free' && (found.manualAccess === true || previousGiftExpired)
       const manualAccess = previousPlan !== 'free' && bool(req.body['gift'], false)
       patch['manualAccess'] = manualAccess
-      patch['planUpdatedAt'] = new Date()
-      if (manualAccess) patch['planSource'] = 'admin'
+      patch['planUpdatedAt'] = now
+      if (manualAccess) {
+        patch['planSource'] = 'admin'
+        if (giftDaysInput.provided) {
+          patch['accessExpiresAt'] =
+            giftDaysInput.days === null ? null : expiryFromDays(giftDaysInput.days, now)
+          patch['accessExpiredAt'] = null
+          patch['planExpiryNotifiedFor'] = null
+        } else if (previousGift) {
+          patch['accessExpiresAt'] = previousGiftExpiresAt
+          patch['accessExpiredAt'] = previousGiftExpired
+            ? (found.accessExpiredAt ?? now)
+            : null
+        } else {
+          patch['accessExpiresAt'] = expiryFromDays(GIFT_DEFAULT_DAYS, now)
+          patch['accessExpiredAt'] = null
+          patch['planExpiryNotifiedFor'] = null
+        }
+      } else {
+        patch['accessExpiresAt'] = null
+        patch['accessExpiredAt'] = null
+        patch['planExpiryNotifiedFor'] = null
+      }
+    } else if (giftDaysInput.provided) {
+      const now = new Date()
+      const currentPlan = normalizePlanCode(String(found.plan ?? 'free'))
+      const currentExpiry = found.accessExpiresAt ? new Date(found.accessExpiresAt) : null
+      const currentGiftExpired =
+        currentPlan !== 'free' &&
+        currentExpiry !== null &&
+        currentExpiry.getTime() <= now.getTime()
+      if (!isPaidPlan(currentPlan) || (found.manualAccess !== true && !currentGiftExpired)) {
+        return sendError(res, 400, 'Os dias de validade só valem para um Gift ativo ou vencido.')
+      }
+      if (found.manualAccess !== true) {
+        // Estender um Gift vencido volta a liberá-lo manualmente.
+        patch['manualAccess'] = true
+        patch['planSource'] = 'admin'
+      }
+      patch['accessExpiresAt'] =
+        giftDaysInput.days === null ? null : expiryFromDays(giftDaysInput.days, now)
+      patch['accessExpiredAt'] = null
+      patch['planExpiryNotifiedFor'] = null
+      patch['planUpdatedAt'] = now
     }
 
     if ('type' in req.body) {
@@ -460,7 +649,10 @@ export default class UserController {
         return sendError(res, 400, 'Você não pode remover o próprio acesso de administrador.')
       }
       // Gift (Pro) nunca pode ter acesso administrativo.
-      patch['type'] = 'plan' in req.body && parseAdminPlanInput(req.body['plan']).giftPlan ? 'user' : type
+      const giftInPlanBody =
+        resolveAdminPlanInput(req.body).giftPlan ||
+        (normalizePlanCode(str(req.body['plan'])) !== 'free' && bool(req.body['gift'], false))
+      patch['type'] = giftInPlanBody ? 'user' : type
     }
 
     if ('status' in req.body) {
@@ -477,6 +669,9 @@ export default class UserController {
     const updated = await tb_users.findOneAndUpdate({ id: userId }, { $set: patch }, { new: true }).lean()
     if (!updated) return sendError(res, 404, 'Usuário não encontrado.')
     const updatedUser = updated as unknown as UserRecord
+    if ('plan' in req.body || 'gift' in req.body || 'giftDays' in req.body || 'status' in req.body) {
+      await deactivateAutomationsIfNoAccess(userId)
+    }
 
     const credentialsEmail =
       sendCredentials && newPassword
@@ -537,6 +732,9 @@ export default class UserController {
       .findOneAndUpdate({ id: userId }, { $set: { status } }, { new: true })
       .lean()
     if (!updated) return sendError(res, 404, 'Usuário não encontrado.')
+    // Conta desativada deixa de executar automações (reativação manual ao
+    // voltar a ficar ativa).
+    if (status !== 'active') await deactivateUserAutomations(userId)
 
     return sendData(res, toAdminUser(updated as unknown as UserRecord))
   }
@@ -594,9 +792,12 @@ export default class UserController {
 
   static async setPlan(req: Request, res: Response): Promise<Response> {
     const userId = str(req.params['userId'])
-    const planInput = parseAdminPlanInput(req.body['plan'])
+    const planInput = resolveAdminPlanInput(req.body)
+    if (planInput.error) return sendError(res, 400, planInput.error)
     const plan = planInput.plan
     const giftPlan = planInput.giftPlan
+    const giftDays = parseGiftDaysInput(req.body['giftDays'])
+    if (giftDays.error) return sendError(res, 400, giftDays.error)
 
     if (!(await planExists(plan))) return sendError(res, 400, 'Informe um plano válido.')
 
@@ -605,27 +806,57 @@ export default class UserController {
     if (giftPlan && userId === req.auth?.sub) {
       return sendError(res, 400, 'Você não pode remover o próprio acesso de administrador.')
     }
+    const now = new Date()
     const previousPlan = normalizePlanCode(String(before.plan ?? 'free'))
     const planChanged = plan !== previousPlan
-    const beforeGift = before.manualAccess === true
+    const previousExpiry = before.accessExpiresAt ? new Date(before.accessExpiresAt) : null
+    const previousGiftExpired =
+      previousPlan !== 'free' &&
+      previousExpiry !== null &&
+      previousExpiry.getTime() <= now.getTime()
+    const previousGift =
+      previousPlan !== 'free' && (before.manualAccess === true || previousGiftExpired)
     const beforeNoPlan = !isPaidPlan(previousPlan)
-    // Gift (cortesia): pseudo-plano `gift` (sempre Pro) ou `gift` explícito;
-    // se omitido, preserva o Gift atual e concede como Gift ao atribuir um
-    // plano pago a quem estava sem plano. Trocar o tier de um assinante pagante
-    // NÃO o transforma em Gift.
+    // Gift (cortesia): pseudo-plano `gift` (espelha `giftPlan` ou Pro),
+    // `gift: true` explícito; se omitido, preserva o Gift atual e concede como
+    // Gift ao atribuir um plano pago a quem estava sem plano. Trocar o tier de
+    // um assinante pagante NÃO o transforma em Gift.
     const gift = giftPlan
       ? plan !== 'free'
       : 'gift' in req.body
         ? plan !== 'free' && bool(req.body['gift'], false)
-        : plan !== 'free' && (beforeGift || (planChanged && beforeNoPlan))
+        : plan !== 'free' && (previousGift || (planChanged && beforeNoPlan))
 
     const patch: Record<string, unknown> = {
       plan,
       manualAccess: gift,
       planSource: 'admin',
-      planUpdatedAt: new Date(),
+      planUpdatedAt: now,
     }
-    // Gift (Pro) nunca tem acesso administrativo.
+    if (gift) {
+      if (giftDays.provided) {
+        patch['accessExpiresAt'] =
+          giftDays.days === null ? null : expiryFromDays(giftDays.days, now)
+        patch['accessExpiredAt'] = null
+        patch['planExpiryNotifiedFor'] = null
+      } else if (previousGift) {
+        // Mantém a data e o estado de vencimento atuais do Gift (mesma regra
+        // do PUT: só informar novos dias renova um Gift vencido).
+        patch['accessExpiresAt'] = previousExpiry
+        patch['accessExpiredAt'] = previousGiftExpired
+          ? (before.accessExpiredAt ?? now)
+          : null
+      } else {
+        patch['accessExpiresAt'] = expiryFromDays(GIFT_DEFAULT_DAYS, now)
+        patch['accessExpiredAt'] = null
+        patch['planExpiryNotifiedFor'] = null
+      }
+    } else {
+      patch['accessExpiresAt'] = null
+      patch['accessExpiredAt'] = null
+      patch['planExpiryNotifiedFor'] = null
+    }
+    // Gift (cortesia) nunca tem acesso administrativo.
     if (giftPlan) patch['type'] = 'user'
 
     const updated = await tb_users
@@ -633,6 +864,7 @@ export default class UserController {
       .lean()
 
     if (!updated) return sendError(res, 404, 'Usuário não encontrado.')
+    await deactivateAutomationsIfNoAccess(userId)
 
     const change = classifyPlanChange(previousPlan, plan)
     if (change) {

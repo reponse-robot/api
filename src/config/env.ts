@@ -58,8 +58,8 @@ function defaultMetaRedirectUri(): string {
   return `http://localhost:${PORT}${META_OAUTH_CALLBACK_PATH}`
 }
 
-// Saltos de proxy confiados pelo Express (`trust proxy`). Em Vercel/atrás de um
-// proxy reverso, 1 salto; use 0 para desligar, ou N para N proxies.
+// Saltos de proxy confiados pelo Express (`trust proxy`). Atrás de um proxy
+// reverso (nginx), 1 salto; use 0 para desligar, ou N para N proxies.
 function trustProxySetting(raw: string | undefined): number | boolean {
   if (raw === undefined || raw === '') return 1
   if (/^\d+$/.test(raw.trim())) return Number(raw.trim())
@@ -139,9 +139,9 @@ export const env = {
   QUEUE_WORKER_ENABLED: bool(process.env['QUEUE_WORKER_ENABLED'], true),
 
   // Fallback de polling de comentários (quando o webhook da Meta não entrega).
-  // Em processo fixo (VPS) roda no loop interno; em serverless o cron
-  // `/queue/cron` chama o polling e processa a fila, mas só se o serviço
-  // contínuo não estiver ativo naquela instância.
+  // Em produção (VPS Oracle Cloud) roda no loop interno; a rota `/queue/cron`
+  // atende agendador externo e processa a fila, mas só se o serviço contínuo
+  // não estiver ativo naquela instância.
   COMMENT_POLL_ENABLED: bool(process.env['COMMENT_POLL_ENABLED'], true),
   COMMENT_POLL_INTERVAL_MS: intInRange(
     process.env['COMMENT_POLL_INTERVAL_MS'],
@@ -157,11 +157,11 @@ export const env = {
   ),
   COMMENT_POLL_MAX_PAGES: intInRange(process.env['COMMENT_POLL_MAX_PAGES'], 2, 1, 10),
 
-  // Rotinas agendadas (Vercel Cron/scripts): /plan/expire-cron, /queue/cron e
+  // Rotinas agendadas (cron externo/scripts): /plan/expire-cron, /queue/cron e
   // /notifications/weekly-cron. Não é mais usado pelo webhook de pagamento
   // (o webhook Cakto tem segredo próprio em CAKTO_WEBHOOK_SECRET).
   PAYMENT_WEBHOOK_SECRET: process.env['PAYMENT_WEBHOOK_SECRET'] || '',
-  // Segredo do Vercel Cron (Authorization: Bearer <CRON_SECRET>) para rotinas agendadas.
+  // Segredo de rotinas agendadas (Authorization: Bearer <CRON_SECRET>).
   CRON_SECRET: process.env['CRON_SECRET'] || '',
 
   // Webhook Cakto (docs/INTEGRACAO_CAKTO.md).

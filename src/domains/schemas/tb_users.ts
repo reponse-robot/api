@@ -15,8 +15,14 @@ export interface IUser {
   emailVerificationTokenHash: string | null
   emailVerificationExpires: Date | null
   plan: string
-  /** true quando o plano foi concedido à mão pelo admin (não expira por assinatura). */
+  /** true quando o plano foi concedido à mão pelo admin (Gift/cortesia). */
   manualAccess: boolean
+  /** Fim da validade do Gift (null = cortesia sem expiração). */
+  accessExpiresAt: Date | null
+  /** Preenchido quando o acesso venceu (Gift ou assinatura) e precisa renovar. */
+  accessExpiredAt: Date | null
+  /** Vencimento (Gift/assinatura) já avisado por e-mail — idempotência do cron. */
+  planExpiryNotifiedFor: Date | null
   planSource: 'default' | 'admin' | 'webhook'
   planUpdatedAt: Date | null
   resetTokenHash: string | null
@@ -44,6 +50,9 @@ const tb_users = mongoose.model<IUser>(
       emailVerificationExpires: { type: Date, default: null },
       plan: { type: String, default: 'free', lowercase: true, trim: true, index: true },
       manualAccess: { type: Boolean, default: false },
+      accessExpiresAt: { type: Date, default: null, index: true },
+      accessExpiredAt: { type: Date, default: null },
+      planExpiryNotifiedFor: { type: Date, default: null },
       planSource: {
         type: String,
         enum: ['default', 'admin', 'webhook'],

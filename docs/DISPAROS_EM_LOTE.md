@@ -69,9 +69,9 @@ Erros: `400 BROADCAST_NO_RECIPIENTS`, `409 BROADCAST_ALREADY_RUNNING`,
 Arquivo: `src/modules/broadcasts/broadcastQueueWorker.ts`.
 
 - `startBroadcastQueueWorker()` inicia o loop em processo (junto de `startQueueWorker()` quando
-  `QUEUE_WORKER_ENABLED=true`); `stopBroadcastQueueWorker()` encerra no shutdown. Em serverless,
-  usar `POST /broadcasts/cron` (ex.: cron a cada 1–5 min; os jobs só são elegíveis quando
-  `nextRunAt <= agora`).
+  `QUEUE_WORKER_ENABLED=true`); `stopBroadcastQueueWorker()` encerra no shutdown. Em produção
+  (VPS Oracle Cloud) o loop roda no processo contínuo; fora dele (agendador externo/scripts),
+  usar `POST /broadcasts/cron` (os jobs só são elegíveis quando `nextRunAt <= agora`).
 - A cada ciclo: `recoverStuckBroadcastJobs()` (a cada 12 ciclos) devolve jobs/destinatários
   `PROCESSING` com `lockedAt` mais antigo que `BROADCAST_LOCK_TIMEOUT_MS`; `claimBroadcastJobs`
   reserva até 10 jobs `PENDING` vencidos em FIFO (`nextRunAt`, `createdAt`, `_id`) com
